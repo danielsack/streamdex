@@ -6,6 +6,9 @@ User-visible changes are recorded here. Versions follow [Semantic Versioning](ht
 
 ### Fixed
 
+- Task buttons stay responsive while Streamdex checks long chat histories for unanswered questions. Only a complete scan of the current file can supply a historical request.
+- Stream Deck+ light and volume dials respond independently of chat refreshes. Rapid turns are grouped in order, and switching pages cancels queued adjustments.
+
 - When the live chat stream is unavailable, an unambiguous Codex sidebar badge can still show INPUT. A completed task returns to SEEN after you read it if only a skipped question remains in its history. Live requests still take priority.
 
 - Completed cards continue to follow READY/SEEN after Codex migrates settings from JSON to SQLite. The reader uses bounded, read-only queries, detects WAL updates, and never reuses stale JSON when the database is unavailable.

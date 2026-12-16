@@ -3298,7 +3298,7 @@ var require_stream = __commonJS({
       };
       duplex._final = function(callback) {
         if (ws.readyState === ws.CONNECTING) {
-          ws.once("open", function open() {
+          ws.once("open", function open2() {
             duplex._final(callback);
           });
           return;
@@ -3319,7 +3319,7 @@ var require_stream = __commonJS({
       };
       duplex._write = function(chunk, encoding, callback) {
         if (ws.readyState === ws.CONNECTING) {
-          ws.once("open", function open() {
+          ws.once("open", function open2() {
             duplex._write(chunk, encoding, callback);
           });
           return;
@@ -21968,7 +21968,9 @@ function createLiveInputObserver(codexHome, options = {}) {
 
 // src/custom/travel-requests.mjs
 init_define_STREAMDECK_CODEX_BUILD();
-import { openSync as openSync4, closeSync as closeSync4, readSync as readSync4, fstatSync as fstatSync2, statSync as statSync6 } from "node:fs";
+import { statSync as statSync6 } from "node:fs";
+import { open, stat as statAsync } from "node:fs/promises";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 var decode = (value) => {
   if (typeof value !== "string") return value;
   try {
@@ -22082,65 +22084,128 @@ function createRequestTracker() {
   }
   return { consume, read };
 }
-function createRequestReader() {
-  const cache = /* @__PURE__ */ new Map(), CHUNK = 256 * 1024, MAX_LINE = 8 * 1024 * 1024;
-  return function requestFor(task) {
+function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
+  const cache = /* @__PURE__ */ new Map(), jobs = /* @__PURE__ */ new Set(), CHUNK = 256 * 1024, MAX_LINE = 8 * 1024 * 1024;
+  const sameFile2 = (a, b) => a.ino === b.ino && a.dev === b.dev;
+  const sameVersion = (a, b) => sameFile2(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+  function consume(entry, chunk) {
+    let start = 0;
+    do {
+      const end = chunk.indexOf(10, start), part = chunk.subarray(start, end === -1 ? chunk.length : end);
+      if (!entry.skip) {
+        entry.bytes += part.length;
+        if (entry.bytes > MAX_LINE) {
+          entry.parts = [];
+          entry.bytes = 0;
+          entry.skip = true;
+        } else if (part.length) {
+          entry.parts.push(Buffer.from(part));
+        }
+      }
+      if (end === -1) break;
+      if (!entry.skip && entry.bytes) {
+        try {
+          entry.tracker.consume(
+            JSON.parse(
+              Buffer.concat(entry.parts, entry.bytes).toString("utf8")
+            )
+          );
+        } catch {
+        }
+      }
+      entry.parts = [];
+      entry.bytes = 0;
+      entry.skip = false;
+      start = end + 1;
+    } while (start < chunk.length);
+  }
+  async function scan(key, entry, version2) {
+    let file2;
+    const current = () => cache.get(key) === entry;
+    try {
+      await yieldWork();
+      if (!current()) return;
+      file2 = await open(entry.path, "r");
+      if (!sameVersion(version2, await file2.stat())) {
+        if (current()) cache.delete(key);
+        return;
+      }
+      const chunk = Buffer.alloc(CHUNK);
+      while (entry.offset < version2.size) {
+        if (!current()) return;
+        const { bytesRead } = await file2.read(
+          chunk,
+          0,
+          Math.min(CHUNK, version2.size - entry.offset),
+          entry.offset
+        );
+        if (!bytesRead) throw new Error("History changed during read");
+        if (!current()) return;
+        consume(entry, chunk.subarray(0, bytesRead));
+        entry.offset += bytesRead;
+        await yieldWork();
+      }
+      entry.mtimeMs = version2.mtimeMs;
+      const latest = await statAsync(entry.path);
+      if (!current()) return;
+      if (sameVersion(version2, latest)) {
+        entry.result = entry.tracker.read();
+        entry.version = version2;
+      } else if (!sameFile2(version2, latest) || latest.size <= version2.size) {
+        cache.delete(key);
+      }
+    } catch {
+      if (current()) cache.delete(key);
+    } finally {
+      await file2?.close().catch(() => {
+      });
+    }
+  }
+  function requestFor(task) {
     if (!task?.rolloutPath) return void 0;
     const key = task.id ?? task.rolloutPath;
-    let fd;
     try {
-      const stat = statSync6(task.rolloutPath);
+      const version2 = statSync6(task.rolloutPath);
       let entry = cache.get(key);
-      if (!entry || entry.path !== task.rolloutPath || entry.ino !== stat.ino || entry.dev !== stat.dev || stat.size < entry.offset || stat.size === entry.offset && stat.mtimeMs !== entry.mtimeMs)
+      if (!entry || entry.path !== task.rolloutPath || !sameFile2(entry, version2) || version2.size < entry.offset || !entry.job && version2.size === entry.offset && version2.mtimeMs !== entry.mtimeMs) {
         entry = {
           path: task.rolloutPath,
-          ino: stat.ino,
-          dev: stat.dev,
+          ino: version2.ino,
+          dev: version2.dev,
           offset: 0,
-          tail: Buffer.alloc(0),
+          parts: [],
+          bytes: 0,
           skip: false,
           tracker: createRequestTracker()
         };
+      }
       cache.delete(key);
       cache.set(key, entry);
       while (cache.size > 32) cache.delete(cache.keys().next().value);
-      if (entry.offset === stat.size && entry.mtimeMs === stat.mtimeMs)
-        return entry.tracker.read();
-      fd = openSync4(task.rolloutPath, "r");
-      const size = fstatSync2(fd).size;
-      while (entry.offset < size) {
-        const chunk = Buffer.alloc(Math.min(CHUNK, size - entry.offset)), n = readSync4(fd, chunk, 0, chunk.length, entry.offset);
-        if (!n) break;
-        entry.offset += n;
-        const data = Buffer.concat([entry.tail, chunk.subarray(0, n)]);
-        let start = 0, end;
-        while ((end = data.indexOf(10, start)) !== -1) {
-          if (!entry.skip && end - start <= MAX_LINE) {
-            try {
-              entry.tracker.consume(
-                JSON.parse(data.toString("utf8", start, end))
-              );
-            } catch {
-            }
-          }
-          entry.skip = false;
-          start = end + 1;
-        }
-        entry.tail = Buffer.from(data.subarray(start));
-        if (entry.tail.length > MAX_LINE) {
-          entry.tail = Buffer.alloc(0);
-          entry.skip = true;
-        }
+      if (entry.version && sameVersion(entry.version, version2))
+        return entry.result;
+      entry.result = void 0;
+      entry.version = void 0;
+      if (!entry.job) {
+        const job = scan(key, entry, version2);
+        entry.job = job;
+        jobs.add(job);
+        void job.finally(() => {
+          entry.job = void 0;
+          jobs.delete(job);
+        });
       }
-      entry.mtimeMs = stat.mtimeMs;
-      return entry.tracker.read();
+      return void 0;
     } catch {
       cache.delete(key);
       return void 0;
-    } finally {
-      if (fd !== void 0) closeSync4(fd);
     }
+  }
+  requestFor.clear = () => cache.clear();
+  requestFor.idle = async () => {
+    while (jobs.size) await Promise.all([...jobs]);
   };
+  return requestFor;
 }
 
 // src/custom/travel-visuals.mjs
@@ -23311,6 +23376,7 @@ function installTravelPilot(deps) {
       timer = void 0;
       generation++;
       observationAbort?.abort();
+      requestFor.clear?.();
       pressed.clear();
       utilityPresses.clear();
       if (dictation)
@@ -23395,6 +23461,30 @@ async function readAudio() {
   const { stdout } = await run2(
     "/usr/bin/osascript",
     [
+      "-e",
+      "set s to get volume settings",
+      "-e",
+      "return {output volume of s, output muted of s}"
+    ],
+    { timeout: 3e3 }
+  );
+  const m = stdout.trim().match(/^(\d+),\s*(true|false)$/);
+  if (!m) throw Error("Audio state unavailable");
+  return { volume: Number(m[1]), muted: m[2] === "true" };
+}
+async function writeAudio(patch) {
+  const commands2 = [];
+  if (Number.isFinite(patch.volume))
+    commands2.push(
+      `set volume output volume ${Math.round(Math.max(0, Math.min(100, patch.volume)))}`
+    );
+  if (typeof patch.muted === "boolean")
+    commands2.push(`set volume output muted ${patch.muted}`);
+  if (!commands2.length) throw Error("Invalid audio change");
+  const { stdout } = await run2(
+    "/usr/bin/osascript",
+    [
+      ...commands2.flatMap((command2) => ["-e", command2]),
       "-e",
       "set s to get volume settings",
       "-e",
@@ -23803,6 +23893,275 @@ import { execFile as execFile6 } from "node:child_process";
 import { promisify as promisify4 } from "node:util";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 
+// src/custom/dial-controls.mjs
+init_define_STREAMDECK_CODEX_BUILD();
+var clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+var limits = {
+  brightness: [0, 100],
+  temperature: [143, 344],
+  volume: [0, 100]
+};
+function createDialControls({
+  lightCount,
+  lightRequest: lightRequest2,
+  readAudio: readAudio2,
+  writeAudio: writeAudio2,
+  onChange = () => {
+  },
+  onTiming = () => {
+  },
+  now = Date.now,
+  batchMs = 35,
+  maxAgeMs = 1500,
+  cacheMs = 800,
+  schedule = setTimeout,
+  unschedule = clearTimeout
+}) {
+  let stopped = false;
+  const resources = [
+    ...Array.from({ length: lightCount }, (_, i) => ({
+      name: `light-${i + 1}`,
+      read: () => lightRequest2(i),
+      write: (patch) => lightRequest2(i, patch)
+    })),
+    { name: "volume", read: readAudio2, write: writeAudio2 }
+  ].map((io) => ({
+    ...io,
+    value: void 0,
+    at: -Infinity,
+    available: false,
+    pending: [],
+    busy: false,
+    writing: false,
+    timer: void 0
+  }));
+  const emit = () => {
+    if (!stopped) onChange();
+  };
+  function settle(ops, result) {
+    for (const op of ops) op.resolve(result);
+  }
+  function prune(r, cancelledOwner) {
+    const time3 = now();
+    r.pending = r.pending.filter((op) => {
+      if (stopped || op.owner === cancelledOwner)
+        op.resolve({ ok: false, reason: "inactive" });
+      else if (time3 < op.at || time3 - op.at > maxAgeMs)
+        op.resolve({ ok: false, reason: "expired" });
+      else return true;
+      return false;
+    });
+  }
+  function validate(r, value) {
+    const audio = r.name === "volume";
+    const fields = audio ? ["volume"] : ["brightness", "temperature"];
+    if (!value || fields.some(
+      (k) => !Number.isFinite(value[k]) || value[k] < limits[k][0] || value[k] > limits[k][1]
+    ) || (audio ? typeof value.muted !== "boolean" : ![0, 1].includes(value.on)))
+      throw Error("Invalid control state");
+    return { ...value };
+  }
+  function accept(r, value) {
+    r.value = validate(r, value);
+    r.at = now();
+    r.available = true;
+  }
+  function arm(r) {
+    prune(r);
+    if (stopped || r.busy || r.timer !== void 0 || !r.pending.length) return;
+    r.timer = schedule(() => {
+      r.timer = void 0;
+      void drain(r);
+    }, batchMs);
+  }
+  async function drain(r) {
+    prune(r);
+    if (stopped || r.busy || !r.pending.length) return;
+    r.busy = true;
+    let ops = [], sent = false, started = now(), writeAt = started;
+    try {
+      if (!r.available || now() - r.at > cacheMs) accept(r, await r.read());
+      prune(r);
+      if (stopped || !r.pending.length) return;
+      const first = r.pending[0];
+      const barrier = r.pending.findIndex((op) => op.kind === "toggle");
+      const count = first.kind === "toggle" ? 1 : barrier < 0 ? r.pending.length : barrier;
+      ops = r.pending.splice(0, count);
+      let target = { ...r.value };
+      const patch = {};
+      for (const op of ops) {
+        if (op.kind === "toggle")
+          target[op.field] = op.field === "on" ? target.on ? 0 : 1 : !target[op.field];
+        else
+          target[op.field] = clamp(
+            target[op.field] + op.amount,
+            ...limits[op.field]
+          );
+        patch[op.field] = target[op.field];
+      }
+      const changed = Object.keys(patch).some(
+        (key) => patch[key] !== r.value[key]
+      );
+      writeAt = now();
+      if (changed) {
+        r.writing = true;
+        sent = true;
+        emit();
+        accept(r, await r.write(patch));
+        if (Object.keys(patch).some((key) => r.value[key] !== patch[key]))
+          throw Error("Control change not confirmed");
+      }
+      settle(ops, { ok: true, unchanged: !changed });
+      onTiming({
+        control: r.name,
+        events: ops.length,
+        outcome: "confirmed",
+        waitMs: writeAt - ops[0].at,
+        ioMs: now() - writeAt,
+        totalMs: now() - ops[0].at
+      });
+    } catch {
+      r.available = false;
+      r.at = -Infinity;
+      settle([...ops, ...r.pending.splice(0)], {
+        ok: false,
+        reason: "unavailable"
+      });
+      onTiming({
+        control: r.name,
+        events: ops.length,
+        outcome: "unavailable",
+        waitMs: writeAt - started,
+        ioMs: now() - writeAt,
+        totalMs: now() - started,
+        sent
+      });
+    } finally {
+      r.busy = false;
+      r.writing = false;
+      emit();
+      arm(r);
+    }
+  }
+  function submit(index, operation, owner) {
+    const r = resources[index];
+    if (stopped || !r || !owner)
+      return Promise.resolve({ ok: false, reason: "inactive" });
+    prune(r);
+    if (r.pending.length >= 128)
+      return Promise.resolve({ ok: false, reason: "busy" });
+    const result = new Promise(
+      (resolve6) => r.pending.push({
+        ...operation,
+        owner,
+        at: now(),
+        resolve: resolve6
+      })
+    );
+    emit();
+    arm(r);
+    return result;
+  }
+  async function refresh2(r) {
+    if (stopped || r.busy || r.pending.length || r.timer !== void 0) return;
+    r.busy = true;
+    try {
+      accept(r, await r.read());
+    } catch {
+      r.available = false;
+      r.at = -Infinity;
+    } finally {
+      r.busy = false;
+      emit();
+      arm(r);
+    }
+  }
+  return {
+    view: () => resources.map((r) => ({
+      value: r.value && { ...r.value },
+      available: r.available,
+      pending: r.writing || r.pending.length > 0
+    })),
+    poll: () => Promise.all(resources.map(refresh2)),
+    rotate(column, ticks, owner) {
+      if (!Number.isFinite(ticks) || ticks === 0)
+        return Promise.resolve({ ok: true });
+      ticks = clamp(Math.trunc(ticks), -20, 20);
+      if (column < 2)
+        return column < lightCount ? submit(
+          column,
+          { kind: "step", field: "brightness", amount: ticks * 2 },
+          owner
+        ) : Promise.resolve({ ok: true });
+      if (column === 2)
+        return Promise.all(
+          Array.from(
+            { length: lightCount },
+            (_, i) => submit(
+              i,
+              { kind: "step", field: "temperature", amount: -ticks * 3 },
+              owner
+            )
+          )
+        ).then((results) => ({
+          ok: results.every((r) => r.ok),
+          reason: results.find((r) => !r.ok) ? results.some((r) => r.ok) ? "partial" : results[0]?.reason : void 0
+        }));
+      return submit(
+        lightCount,
+        { kind: "step", field: "volume", amount: ticks * 2 },
+        owner
+      );
+    },
+    press(column, owner) {
+      if (column === 2 || column < 2 && column >= lightCount)
+        return Promise.resolve({ ok: true });
+      return submit(
+        column < 2 ? column : lightCount,
+        { kind: "toggle", field: column < 2 ? "on" : "muted" },
+        owner
+      );
+    },
+    cancel(owner) {
+      for (const r of resources) prune(r, owner);
+      emit();
+    },
+    stop() {
+      stopped = true;
+      for (const r of resources) {
+        if (r.timer !== void 0) unschedule(r.timer);
+        r.timer = void 0;
+        prune(r);
+      }
+    }
+  };
+}
+function dialValues(states, lightCount) {
+  const labels = [0, 1].map(
+    (i) => i >= lightCount ? "Unassigned" : !states[i]?.available ? `Light ${i + 1} offline` : `Light ${i + 1} \xB7 ${states[i].value.on ? states[i].value.brightness + "%" : "OFF"}${states[i].pending ? " \u2026" : ""}`
+  );
+  const configured = states.slice(0, lightCount), online = configured.filter((s) => s.available);
+  const kelvin = (s) => Math.round(1e6 / s.value.temperature);
+  let temperature = "Lights offline";
+  if (online.length) {
+    const same = online.every(
+      (s) => s.value.temperature === online[0].value.temperature
+    );
+    temperature = online.length < lightCount ? `${kelvin(online[0])} K \xB7 partial` : !same ? "Lights \xB7 mixed" : `${lightCount === 2 ? "Both" : "Light"} \xB7 ${kelvin(online[0])} K`;
+    if (same && online.length === lightCount) {
+      if (online[0].value.temperature === 344) temperature += " \xB7 warmest";
+      if (online[0].value.temperature === 143) temperature += " \xB7 coolest";
+    }
+    if (configured.some((s) => s.pending)) temperature += " \u2026";
+  }
+  labels.push(temperature);
+  const audio = states[lightCount];
+  labels.push(
+    audio?.available ? `Volume \xB7 ${audio.value.muted ? "MUTED" : audio.value.volume + "%"}${audio.pending ? " \u2026" : ""}` : "Volume unavailable"
+  );
+  return labels;
+}
+
 // src/custom/plus-v2-visuals.mjs
 init_define_STREAMDECK_CODEX_BUILD();
 import { readFileSync as readFileSync8 } from "node:fs";
@@ -23995,7 +24354,7 @@ function stripSvg(column, {
 // src/custom/plus-v2.mjs
 var run4 = promisify4(execFile6);
 var PROFILE = "streamdex-plus";
-var clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+var clamp2 = (v, a, b) => Math.min(b, Math.max(a, v));
 function touchSide(payload) {
   const [x, y] = payload.tapPos ?? [];
   return Number.isFinite(x) && Number.isFinite(y) && x >= 4 && x <= 195 && y >= 30 && y <= 96 ? x < 100 ? "left" : "right" : void 0;
@@ -24043,9 +24402,9 @@ function installPlusV2(deps) {
   let light = [void 0, void 0], audio, values = [
     "Left: checking",
     "Right: checking",
-    "Lights: checking",
+    deps.lightCount ? "Lights: checking" : "Reasoning: checking",
     "Volume: checking"
-  ], polling, ioAt = 0, phase = 0, dictating = false, dictationStart, dictationTimer, queue = Promise.resolve(), lastDiagnostic = 0, lastFailure = "", stopped = false;
+  ], polling, ioAt = 0, phase = 0, dictating = false, dictationStart, dictationTimer, queue = Promise.resolve(), stopped = false;
   const enabled = true;
   const ours = (a, s) => s?.plusV2 === true && a.isDial();
   const lightCount = deps.lightCount ?? 0;
@@ -24053,22 +24412,23 @@ function installPlusV2(deps) {
   function warning(id, text6) {
     notices.set(id, { text: text6, until: Date.now() + 3500 });
   }
-  async function draw(a, s, register = true) {
+  async function draw(a, s, register = true, refreshControls = true) {
     if (!ours(a, s)) return;
     if (register) visible.set(a.id, { a, s });
     else if (!visible.has(a.id)) return;
     const notice = notices.get(a.id);
     if (notice?.until < Date.now()) notices.delete(a.id);
-    const pair = pairNow(), m = travelPilot2.presentation();
-    displayed.set(a.id, {
-      pair,
-      at: Date.now(),
-      threadId: store.focusedThread()?.id,
-      voiceActions: {
-        left: travelVoice2?.captureAction("mic"),
-        right: travelVoice2?.captureAction("sound")
-      }
-    });
+    const pair = refreshControls ? pairNow() : displayed.get(a.id)?.pair ?? pairNow(), m = travelPilot2.presentation();
+    if (refreshControls)
+      displayed.set(a.id, {
+        pair,
+        at: Date.now(),
+        threadId: store.focusedThread()?.id,
+        voiceActions: {
+          left: travelVoice2?.captureAction("mic"),
+          right: travelVoice2?.captureAction("sound")
+        }
+      });
     await renderFeedback2(a, {
       "full-canvas": svgDataUrl2(
         stripSvg(s.column, {
@@ -24088,39 +24448,61 @@ function installPlusV2(deps) {
       )
     });
   }
-  async function drawAll() {
+  async function drawAll(refreshControls = true) {
     await Promise.all(
-      [...visible.values()].map(({ a, s }) => draw(a, s, false))
+      [...visible.values()].map(
+        ({ a, s }) => draw(a, s, false, refreshControls)
+      )
     );
   }
+  let hardwareDrawing, hardwareDirty = false;
+  function hardwareChanged() {
+    const states = dials.view();
+    light = states.slice(0, lightCount).map((s) => s.available ? s.value : void 0);
+    audio = states[lightCount].available ? states[lightCount].value : void 0;
+    const labels = dialValues(states, lightCount);
+    if (!lightCount) labels[2] = values[2];
+    values = labels;
+    hardwareDirty = true;
+    if (!hardwareDrawing)
+      hardwareDrawing = (async () => {
+        while (hardwareDirty && !stopped) {
+          hardwareDirty = false;
+          await drawAll(false);
+        }
+      })().catch(() => logger2.warn("Dial display unavailable")).finally(() => {
+        hardwareDrawing = void 0;
+        if (hardwareDirty && !stopped) hardwareChanged();
+      });
+  }
+  const dials = createDialControls({
+    lightCount,
+    lightRequest: lightRequest2,
+    readAudio: deps.readAudio ?? readAudio,
+    writeAudio: deps.writeAudio ?? writeAudio,
+    onChange: hardwareChanged,
+    onTiming: (m) => {
+      if (m.totalMs >= 700 || m.outcome !== "confirmed")
+        logger2.info(
+          `Dial timing: control=${m.control} outcome=${m.outcome} events=${m.events} waitMs=${m.waitMs} ioMs=${m.ioMs} totalMs=${m.totalMs}`
+        );
+    }
+  });
   async function poll() {
     if (stopped || !visible.size) return;
+    if (Date.now() - ioAt > 4e3) {
+      ioAt = Date.now();
+      void dials.poll();
+    }
     if (polling) return polling;
     polling = (async () => {
       await Promise.all([travelPilot2.poll(), travelVoice2?.poll()]);
-      if (Date.now() - ioAt > 4e3) {
-        ioAt = Date.now();
-        const r = await Promise.allSettled([
-          ...Array.from({ length: lightCount }, (_, i) => lightRequest2(i)),
-          readAudio()
-        ]);
-        light = r.slice(0, lightCount).map((v) => v.status === "fulfilled" ? v.value : void 0);
-        audio = r[lightCount].status === "fulfilled" ? r[lightCount].value : void 0;
-        values = [0, 1].map(
-          (i) => i >= lightCount ? "Unassigned" : light[i] ? `Light ${i + 1} \xB7 ${light[i].on ? light[i].brightness + "%" : "OFF"}` : `Light ${i + 1} offline`
-        );
-        values.push(
-          lightCount ? light[0] ? `Lights \xB7 ${Math.round(1e6 / light[0].temperature)} K` : "Lights offline" : "Reasoning \xB7 " + (deps.reasoning.view()?.level ?? store.reasoningSnapshot().current ?? "Unavailable"),
-          audio ? `Volume \xB7 ${audio.muted ? "MUTED" : audio.volume + "%"}` : "Volume unavailable"
-        );
+      if (!lightCount) {
+        const preview = deps.reasoning.view();
+        values[2] = preview ? "Preview \xB7 " + preview.level : "Reasoning \xB7 " + (store.reasoningSnapshot().current ?? "Unavailable");
       }
-      if (!lightCount && deps.reasoning.view())
-        values[2] = "Preview \xB7 " + deps.reasoning.view().level;
       await drawAll();
-    })().catch((e) => {
-      lastFailure = String(e);
-      logger2.warn("Plus v2 refresh failed: " + String(e));
-    }).finally(() => {
+    })().catch((e) => logger2.warn("Plus v2 refresh failed: " + String(e))).finally(() => {
       polling = void 0;
     });
     return polling;
@@ -24139,7 +24521,6 @@ function installPlusV2(deps) {
   async function noticeAction(a, label, e) {
     warning(a.id, label);
     if (e) {
-      lastFailure = String(e);
       logger2.warn("Plus v2: " + String(e));
     }
     await drawAll();
@@ -24236,69 +24617,43 @@ function installPlusV2(deps) {
       await drawAll();
     });
   }
-  async function rotate(e) {
-    const col = e.payload.settings.column, ticks = clamp(e.payload.ticks, -20, 20);
+  async function dialResult(e, operation) {
+    const result = await operation;
+    if (!result.ok && result.reason !== "inactive" && visible.has(e.action.id)) {
+      warning(
+        e.action.id,
+        result.reason === "partial" ? "One light unavailable" : result.reason === "expired" ? "Turn again" : "Check control"
+      );
+      await drawAll(false);
+    }
+  }
+  function reasoningAction(e, fn) {
+    const binding = visible.get(e.action.id);
     return enqueue(e.action, async () => {
-      if (col < 2) {
-        if (col >= lightCount) return;
-        const l = await lightRequest2(col);
-        await lightRequest2(col, {
-          brightness: clamp(l.brightness + ticks * 2, 0, 100)
-        });
-      } else if (col === 2) {
-        if (!lightCount) {
-          deps.reasoning.preview(ticks);
-        } else {
-          const l = await lightRequest2(0), temperature = clamp(l.temperature - ticks * 3, 143, 344);
-          await Promise.all(
-            Array.from(
-              { length: lightCount },
-              (_, i) => lightRequest2(i, { temperature })
-            )
-          );
-        }
-      } else {
-        const { volume } = await readAudio();
-        await run4(
-          "/usr/bin/osascript",
-          [
-            "-e",
-            `set volume output volume ${clamp(volume + ticks * 2, 0, 100)}`
-          ],
-          { timeout: 2500 }
-        );
-      }
-      ioAt = 0;
-      await poll();
+      if (binding && binding !== visible.get(e.action.id)) return;
+      await fn();
     });
+  }
+  async function rotate(e) {
+    const col = e.payload.settings.column;
+    if (col === 2 && !lightCount)
+      return reasoningAction(e, async () => {
+        deps.reasoning.preview(clamp2(e.payload.ticks, -20, 20));
+        const preview = deps.reasoning.view();
+        if (preview) values[2] = "Preview \xB7 " + preview.level;
+        await drawAll(false);
+      });
+    return dialResult(e, dials.rotate(col, e.payload.ticks, e.action.id));
   }
   async function dial(e) {
     const col = e.payload.settings.column;
-    if (col === 2) {
-      if (lightCount) return;
-      return enqueue(e.action, async () => {
+    if (col === 2 && !lightCount)
+      return reasoningAction(e, async () => {
         await deps.reasoning.commit();
         store.invalidate();
-        ioAt = 0;
         await poll();
       });
-    }
-    return enqueue(e.action, async () => {
-      if (col < 2) {
-        if (col >= lightCount) return;
-        const l = await lightRequest2(col);
-        await lightRequest2(col, { on: l.on ? 0 : 1 });
-      } else {
-        const v = await readAudio();
-        await run4(
-          "/usr/bin/osascript",
-          ["-e", `set volume output muted ${!v.muted}`],
-          { timeout: 2500 }
-        );
-      }
-      ioAt = 0;
-      await poll();
-    });
+    return dialResult(e, dials.press(col, e.action.id));
   }
   const oldDraw = workdesk2.draw;
   workdesk2.draw = async function(a, s) {
@@ -24330,6 +24685,7 @@ function installPlusV2(deps) {
     void poll();
   });
   wrap("onDidReceiveSettings", async (e) => {
+    dials.cancel(e.action.id);
     attachVoice(e);
     presses.delete(e.action.id);
     await draw(e.action, e.payload.settings);
@@ -24340,6 +24696,7 @@ function installPlusV2(deps) {
   wrap("onDialUp", dial);
   const oldDisappear = workdesk2.onWillDisappear;
   workdesk2.onWillDisappear = async function(e) {
+    dials.cancel(e.action.id);
     travelVoice2?.detach(e.action.id);
     const prior = visible.get(e.action.id);
     const was = visible.delete(e.action.id);
@@ -24368,6 +24725,7 @@ function installPlusV2(deps) {
     poll,
     stop() {
       stopped = true;
+      dials.stop();
       clearInterval(timer);
       clearInterval(animation);
       clearTimeout(dictationTimer);
