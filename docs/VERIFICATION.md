@@ -59,4 +59,8 @@ The optional local observer uses the app's internal chat stream (protocol versio
 
 The app sends a full initial snapshot; no status-only option is available on this interface. The observer retains at most 256 KiB of routing/request/status metadata per message, discards history and tool arguments while streaming, bounds scalar lengths and nesting, and backs off after invalid or oversized messages. A per-chat failure leaves other indicators intact. Frames above the transport safety limit disconnect the stream. Initial serialization/transfer still costs work in the app.
 
+When a chat has no live snapshot, Streamdex can also recognize an English `Needs approval` badge in the Codex sidebar. This read-only macOS check requires Accessibility, the default local Codex data locations, and a single unarchived chat whose full title and account match. A hidden sidebar row or duplicate name can prevent detection. The helper runs in the background, pauses for navigation, and never authorizes a decision. A live snapshot takes precedence.
+
+For skipped questions, check a completed task before and after reading it. A question recorded only in history stops showing INPUT once the final completion is marked read. Live requests, plans, and later activity still count. Reading a task never answers a question or approves an action.
+
 Verify a real pending app-access or tool approval: INPUT must remain visible while it is unanswered, clear after answering or dismissing it, and recover after restart. Repeat with a large-history chat among the displayed tasks, and confirm navigation and SEEN behavior remain correct. Automated fixture checks do not establish compatibility with every app build.

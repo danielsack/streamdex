@@ -255,6 +255,7 @@ export function installTravelPilot(deps) {
   const liveInput =
     deps.liveInput ||
     createLiveInputObserver(store.codexHome, {
+      databasePath: store.databasePath,
       onChange: () => void poll({ localOnly: true }),
     });
   const resolveRead = createCodexReadResolver(
@@ -262,13 +263,24 @@ export function installTravelPilot(deps) {
       ? join(store.codexHome, ".codex-global-state.json")
       : undefined,
   );
-  const withRequest = (task) =>
-    task
-      ? {
-          ...resolveRead(task),
-          pendingRequest: liveInput.requestFor(task) || requestFor(task),
-        }
-      : task;
+  const withRequest = (task) => {
+    if (!task) return task;
+    const resolved = resolveRead(task);
+    const live = liveInput.requestFor(task);
+    const historical = live ? undefined : requestFor(task);
+    // Skipping an optional question can leave no structured reply. A read
+    // completion supersedes it only while that is still the latest event.
+    const retired =
+      historical?.kind === "question" &&
+      resolved.status === "read" &&
+      Number.isFinite(resolved.completedAt) &&
+      resolved.completedAt > 0 &&
+      resolved.completedAt === resolved.lastEventAt;
+    return {
+      ...resolved,
+      pendingRequest: live || (retired ? undefined : historical),
+    };
+  };
   const resolveProject =
     deps.projectName ||
     createProjectResolver(
@@ -487,7 +499,11 @@ export function installTravelPilot(deps) {
     try {
       const sessions = store.sessions(8).map(withRequest),
         focus = withRequest(store.focusedThread());
-      liveInput.update([...sessions.map((task) => task.id), focus?.id]);
+      liveInput.update(
+        [...sessions.map((task) => task.id), focus?.id],
+        [...sessions, focus],
+        !busy && !localOnly && !appOffline,
+      );
       if (frame.focus?.id !== focus?.id) {
         generation++;
         readCandidate = undefined;
@@ -682,6 +698,7 @@ export function installTravelPilot(deps) {
       confirmedAt,
       success = false;
     busy = true;
+    liveInput.pause?.();
     generation++;
     frame.transitioning = true;
     frame.openingId = snapshot?.id;
@@ -879,6 +896,7 @@ export function installTravelPilot(deps) {
       return;
     }
     busy = true;
+    liveInput.pause?.();
     try {
       if (start.command.operation === "native") {
         // Native preflight rechecks the task/window and the exact control token

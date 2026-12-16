@@ -40,14 +40,15 @@ function buildNative() {
     ["codex-ui-control", "native"],
     ["travel-ui-control", "native/travel"],
     ["voice-control", "native/voice"],
+    ["sidebar-approvals", "native/sidebar"],
+    ["sidebar-fixtures", "native/sidebar"],
     ["streamdex-setup", "native/setup"],
     ["codex-ui-fixtures", "native"],
   ]) {
+    const fixture = name === "codex-ui-fixtures" || name === "sidebar-fixtures";
     const sources = readdirSync(dir)
       .filter(
-        (f) =>
-          f.endsWith(".swift") &&
-          (name === "codex-ui-fixtures" || f !== "Fixtures.swift"),
+        (f) => f.endsWith(".swift") && (fixture || f !== "Fixtures.swift"),
       )
       .sort()
       .map((f) => join(dir, f));
@@ -56,15 +57,20 @@ function buildNative() {
     const target =
       name === "streamdex-setup"
         ? join(root, name)
-        : name === "codex-ui-fixtures"
-          ? join(root, ".build/test-bin/codex-ui-control")
+        : fixture
+          ? join(
+              root,
+              ".build/test-bin",
+              name === "sidebar-fixtures"
+                ? "sidebar-approvals"
+                : "codex-ui-control",
+            )
           : join(bin, name);
-    if (name === "codex-ui-fixtures")
-      mkdirSync(join(root, ".build/test-bin"), { recursive: true });
+    if (fixture) mkdirSync(join(root, ".build/test-bin"), { recursive: true });
     run("/usr/bin/xcrun", [
       "swiftc",
       ...sources,
-      ...(name === "codex-ui-fixtures" ? ["-D", "STREAMDEX_TESTING"] : []),
+      ...(fixture ? ["-D", "STREAMDEX_TESTING"] : []),
       "-target",
       "arm64-apple-macos13.0",
       "-O",

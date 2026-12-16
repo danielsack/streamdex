@@ -1,6 +1,6 @@
 import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 const root = resolve(import.meta.dirname, "..");
 const group = process.argv[2] ?? "all";
@@ -21,6 +21,11 @@ const files = readdirSync(resolve(root, "test/custom"))
   .sort()
   .map((name) => `test/custom/${name}`);
 if (!files.length) throw new Error("No tests selected");
+if (group === "all") {
+  execFileSync(resolve(root, ".build/test-bin/sidebar-approvals"), [], {
+    stdio: "inherit",
+  });
+}
 const result = spawnSync(
   process.execPath,
   ["--test", ...process.argv.slice(3), ...files],
