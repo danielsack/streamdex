@@ -66,6 +66,31 @@ export async function readAudio() {
   if (!m) throw Error("Audio state unavailable");
   return { volume: Number(m[1]), muted: m[2] === "true" };
 }
+// Write and confirm in one process; a rotation burst does not launch a separate read.
+export async function writeAudio(patch) {
+  const commands = [];
+  if (Number.isFinite(patch.volume))
+    commands.push(
+      `set volume output volume ${Math.round(Math.max(0, Math.min(100, patch.volume)))}`,
+    );
+  if (typeof patch.muted === "boolean")
+    commands.push(`set volume output muted ${patch.muted}`);
+  if (!commands.length) throw Error("Invalid audio change");
+  const { stdout } = await run(
+    "/usr/bin/osascript",
+    [
+      ...commands.flatMap((command) => ["-e", command]),
+      "-e",
+      "set s to get volume settings",
+      "-e",
+      "return {output volume of s, output muted of s}",
+    ],
+    { timeout: 3000 },
+  );
+  const m = stdout.trim().match(/^(\d+),\s*(true|false)$/);
+  if (!m) throw Error("Audio state unavailable");
+  return { volume: Number(m[1]), muted: m[2] === "true" };
+}
 export function installTravelMore({
   workdesk,
   renderKey,

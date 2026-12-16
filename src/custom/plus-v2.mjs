@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { contextPair } from "./travel-pilot.mjs";
-import { readAudio } from "./travel-more.mjs";
+import { createDialControls, dialValues } from "./dial-controls.mjs";
+import { readAudio, writeAudio } from "./travel-more.mjs";
 import { stripSvg } from "./plus-v2-visuals.mjs";
 const run = promisify(execFile),
   PROFILE = "streamdex-plus";
@@ -76,7 +77,7 @@ export function installPlusV2(deps) {
     values = [
       "Left: checking",
       "Right: checking",
-      "Lights: checking",
+      deps.lightCount ? "Lights: checking" : "Reasoning: checking",
       "Volume: checking",
     ],
     polling,
@@ -86,8 +87,6 @@ export function installPlusV2(deps) {
     dictationStart,
     dictationTimer,
     queue = Promise.resolve(),
-    lastDiagnostic = 0,
-    lastFailure = "",
     stopped = false;
   const enabled = true;
   const ours = (a, s) => s?.plusV2 === true && a.isDial();
@@ -96,23 +95,26 @@ export function installPlusV2(deps) {
   function warning(id, text) {
     notices.set(id, { text, until: Date.now() + 3500 });
   }
-  async function draw(a, s, register = true) {
+  async function draw(a, s, register = true, refreshControls = true) {
     if (!ours(a, s)) return;
     if (register) visible.set(a.id, { a, s });
     else if (!visible.has(a.id)) return;
     const notice = notices.get(a.id);
     if (notice?.until < Date.now()) notices.delete(a.id);
-    const pair = pairNow(),
+    const pair = refreshControls
+        ? pairNow()
+        : (displayed.get(a.id)?.pair ?? pairNow()),
       m = travelPilot.presentation();
-    displayed.set(a.id, {
-      pair,
-      at: Date.now(),
-      threadId: store.focusedThread()?.id,
-      voiceActions: {
-        left: travelVoice?.captureAction("mic"),
-        right: travelVoice?.captureAction("sound"),
-      },
-    });
+    if (refreshControls)
+      displayed.set(a.id, {
+        pair,
+        at: Date.now(),
+        threadId: store.focusedThread()?.id,
+        voiceActions: {
+          left: travelVoice?.captureAction("mic"),
+          right: travelVoice?.captureAction("sound"),
+        },
+      });
     await renderFeedback(a, {
       "full-canvas": svgDataUrl(
         stripSvg(s.column, {
@@ -132,58 +134,72 @@ export function installPlusV2(deps) {
       ),
     });
   }
-  async function drawAll() {
+  async function drawAll(refreshControls = true) {
     await Promise.all(
-      [...visible.values()].map(({ a, s }) => draw(a, s, false)),
+      [...visible.values()].map(({ a, s }) =>
+        draw(a, s, false, refreshControls),
+      ),
     );
   }
+  let hardwareDrawing,
+    hardwareDirty = false;
+  function hardwareChanged() {
+    const states = dials.view();
+    light = states
+      .slice(0, lightCount)
+      .map((s) => (s.available ? s.value : undefined));
+    audio = states[lightCount].available ? states[lightCount].value : undefined;
+    const labels = dialValues(states, lightCount);
+    if (!lightCount) labels[2] = values[2];
+    values = labels;
+    hardwareDirty = true;
+    if (!hardwareDrawing)
+      hardwareDrawing = (async () => {
+        while (hardwareDirty && !stopped) {
+          hardwareDirty = false;
+          // Hardware repaint must not renew the displayed task/Voice action proof.
+          await drawAll(false);
+        }
+      })()
+        .catch(() => logger.warn("Dial display unavailable"))
+        .finally(() => {
+          hardwareDrawing = undefined;
+          if (hardwareDirty && !stopped) hardwareChanged();
+        });
+  }
+  const dials = createDialControls({
+    lightCount,
+    lightRequest,
+    readAudio: deps.readAudio ?? readAudio,
+    writeAudio: deps.writeAudio ?? writeAudio,
+    onChange: hardwareChanged,
+    onTiming: (m) => {
+      if (m.totalMs >= 700 || m.outcome !== "confirmed")
+        logger.info(
+          `Dial timing: control=${m.control} outcome=${m.outcome} events=${m.events} waitMs=${m.waitMs} ioMs=${m.ioMs} totalMs=${m.totalMs}`,
+        );
+    },
+  });
   async function poll() {
     if (stopped || !visible.size) return;
+    // Light/audio refresh runs independently of Codex/Voice observation.
+    if (Date.now() - ioAt > 4000) {
+      ioAt = Date.now();
+      void dials.poll();
+    }
     if (polling) return polling;
     polling = (async () => {
       await Promise.all([travelPilot.poll(), travelVoice?.poll()]);
-      if (Date.now() - ioAt > 4000) {
-        ioAt = Date.now();
-        const r = await Promise.allSettled([
-          ...Array.from({ length: lightCount }, (_, i) => lightRequest(i)),
-          readAudio(),
-        ]);
-        light = r
-          .slice(0, lightCount)
-          .map((v) => (v.status === "fulfilled" ? v.value : undefined));
-        audio =
-          r[lightCount].status === "fulfilled"
-            ? r[lightCount].value
-            : undefined;
-        values = [0, 1].map((i) =>
-          i >= lightCount
-            ? "Unassigned"
-            : light[i]
-              ? `Light ${i + 1} · ${light[i].on ? light[i].brightness + "%" : "OFF"}`
-              : `Light ${i + 1} offline`,
-        );
-        values.push(
-          lightCount
-            ? light[0]
-              ? `Lights · ${Math.round(1e6 / light[0].temperature)} K`
-              : "Lights offline"
-            : "Reasoning · " +
-                (deps.reasoning.view()?.level ??
-                  store.reasoningSnapshot().current ??
-                  "Unavailable"),
-          audio
-            ? `Volume · ${audio.muted ? "MUTED" : audio.volume + "%"}`
-            : "Volume unavailable",
-        );
+      if (!lightCount) {
+        const preview = deps.reasoning.view();
+        values[2] = preview
+          ? "Preview · " + preview.level
+          : "Reasoning · " +
+            (store.reasoningSnapshot().current ?? "Unavailable");
       }
-      if (!lightCount && deps.reasoning.view())
-        values[2] = "Preview · " + deps.reasoning.view().level;
       await drawAll();
     })()
-      .catch((e) => {
-        lastFailure = String(e);
-        logger.warn("Plus v2 refresh failed: " + String(e));
-      })
+      .catch((e) => logger.warn("Plus v2 refresh failed: " + String(e)))
       .finally(() => {
         polling = undefined;
       });
@@ -203,7 +219,6 @@ export function installPlusV2(deps) {
   async function noticeAction(a, label, e) {
     warning(a.id, label);
     if (e) {
-      lastFailure = String(e);
       logger.warn("Plus v2: " + String(e));
     }
     await drawAll();
@@ -308,70 +323,52 @@ export function installPlusV2(deps) {
       await drawAll();
     });
   }
-  async function rotate(e) {
-    const col = e.payload.settings.column,
-      ticks = clamp(e.payload.ticks, -20, 20);
+  async function dialResult(e, operation) {
+    const result = await operation;
+    if (
+      !result.ok &&
+      result.reason !== "inactive" &&
+      visible.has(e.action.id)
+    ) {
+      warning(
+        e.action.id,
+        result.reason === "partial"
+          ? "One light unavailable"
+          : result.reason === "expired"
+            ? "Turn again"
+            : "Check control",
+      );
+      await drawAll(false);
+    }
+  }
+  function reasoningAction(e, fn) {
+    // Events can arrive before the first draw. Drop queued work if its page changes.
+    const binding = visible.get(e.action.id);
     return enqueue(e.action, async () => {
-      if (col < 2) {
-        if (col >= lightCount) return;
-        const l = await lightRequest(col);
-        await lightRequest(col, {
-          brightness: clamp(l.brightness + ticks * 2, 0, 100),
-        });
-      } else if (col === 2) {
-        if (!lightCount) {
-          deps.reasoning.preview(ticks);
-        } else {
-          const l = await lightRequest(0),
-            temperature = clamp(l.temperature - ticks * 3, 143, 344);
-          await Promise.all(
-            Array.from({ length: lightCount }, (_, i) =>
-              lightRequest(i, { temperature }),
-            ),
-          );
-        }
-      } else {
-        const { volume } = await readAudio();
-        await run(
-          "/usr/bin/osascript",
-          [
-            "-e",
-            `set volume output volume ${clamp(volume + ticks * 2, 0, 100)}`,
-          ],
-          { timeout: 2500 },
-        );
-      }
-      ioAt = 0;
-      await poll();
+      if (binding && binding !== visible.get(e.action.id)) return;
+      await fn();
     });
+  }
+  async function rotate(e) {
+    const col = e.payload.settings.column;
+    if (col === 2 && !lightCount)
+      return reasoningAction(e, async () => {
+        deps.reasoning.preview(clamp(e.payload.ticks, -20, 20));
+        const preview = deps.reasoning.view();
+        if (preview) values[2] = "Preview · " + preview.level;
+        await drawAll(false);
+      });
+    return dialResult(e, dials.rotate(col, e.payload.ticks, e.action.id));
   }
   async function dial(e) {
     const col = e.payload.settings.column;
-    if (col === 2) {
-      if (lightCount) return;
-      return enqueue(e.action, async () => {
+    if (col === 2 && !lightCount)
+      return reasoningAction(e, async () => {
         await deps.reasoning.commit();
         store.invalidate();
-        ioAt = 0;
         await poll();
       });
-    }
-    return enqueue(e.action, async () => {
-      if (col < 2) {
-        if (col >= lightCount) return;
-        const l = await lightRequest(col);
-        await lightRequest(col, { on: l.on ? 0 : 1 });
-      } else {
-        const v = await readAudio();
-        await run(
-          "/usr/bin/osascript",
-          ["-e", `set volume output muted ${!v.muted}`],
-          { timeout: 2500 },
-        );
-      }
-      ioAt = 0;
-      await poll();
-    });
+    return dialResult(e, dials.press(col, e.action.id));
   }
   const oldDraw = workdesk.draw;
   workdesk.draw = async function (a, s) {
@@ -406,6 +403,7 @@ export function installPlusV2(deps) {
     void poll();
   });
   wrap("onDidReceiveSettings", async (e) => {
+    dials.cancel(e.action.id);
     attachVoice(e);
     presses.delete(e.action.id);
     await draw(e.action, e.payload.settings);
@@ -416,6 +414,7 @@ export function installPlusV2(deps) {
   wrap("onDialUp", dial);
   const oldDisappear = workdesk.onWillDisappear;
   workdesk.onWillDisappear = async function (e) {
+    dials.cancel(e.action.id);
     travelVoice?.detach(e.action.id);
     const prior = visible.get(e.action.id);
     const was = visible.delete(e.action.id);
@@ -443,6 +442,7 @@ export function installPlusV2(deps) {
     poll,
     stop() {
       stopped = true;
+      dials.stop();
       clearInterval(timer);
       clearInterval(animation);
       clearTimeout(dictationTimer);

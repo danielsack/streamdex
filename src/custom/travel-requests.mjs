@@ -1,4 +1,6 @@
-import { openSync, closeSync, readSync, fstatSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
+import { open, stat as statAsync } from "node:fs/promises";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 const decode = (value) => {
   if (typeof value !== "string") return value;
   try {
@@ -162,73 +164,154 @@ export function pendingRequest(events) {
   return tracker.read();
 }
 
-export function createRequestReader() {
+/**
+ * Synchronous cached view, with history replay in bounded asynchronous chunks.
+ * A partial scan never supplies a request: an answer may be later in the file.
+ * Only file metadata is checked on the button/poll path, never history contents.
+ */
+export function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
   const cache = new Map(),
+    jobs = new Set(),
     CHUNK = 256 * 1024,
     MAX_LINE = 8 * 1024 * 1024;
-  return function requestFor(task) {
+  const sameFile = (a, b) => a.ino === b.ino && a.dev === b.dev;
+  const sameVersion = (a, b) =>
+    sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+
+  function consume(entry, chunk) {
+    let start = 0;
+    do {
+      const end = chunk.indexOf(10, start),
+        part = chunk.subarray(start, end === -1 ? chunk.length : end);
+      if (!entry.skip) {
+        entry.bytes += part.length;
+        if (entry.bytes > MAX_LINE) {
+          entry.parts = [];
+          entry.bytes = 0;
+          entry.skip = true;
+        } else if (part.length) {
+          // Copy only the partial line, not a growing concatenated tail.
+          entry.parts.push(Buffer.from(part));
+        }
+      }
+      if (end === -1) break;
+      if (!entry.skip && entry.bytes) {
+        try {
+          entry.tracker.consume(
+            JSON.parse(
+              Buffer.concat(entry.parts, entry.bytes).toString("utf8"),
+            ),
+          );
+        } catch {}
+      }
+      entry.parts = [];
+      entry.bytes = 0;
+      entry.skip = false;
+      start = end + 1;
+    } while (start < chunk.length);
+  }
+
+  async function scan(key, entry, version) {
+    let file;
+    const current = () => cache.get(key) === entry;
+    try {
+      // Never perform cold replay in the call that handles a button/poll.
+      await yieldWork();
+      if (!current()) return;
+      file = await open(entry.path, "r");
+      if (!sameVersion(version, await file.stat())) {
+        if (current()) cache.delete(key);
+        return;
+      }
+      const chunk = Buffer.alloc(CHUNK);
+      while (entry.offset < version.size) {
+        if (!current()) return;
+        const { bytesRead } = await file.read(
+          chunk,
+          0,
+          Math.min(CHUNK, version.size - entry.offset),
+          entry.offset,
+        );
+        if (!bytesRead) throw new Error("History changed during read");
+        if (!current()) return;
+        consume(entry, chunk.subarray(0, bytesRead));
+        entry.offset += bytesRead;
+        // Disk reads can resolve quickly from cache; explicitly let input and
+        // WebSocket/watchdog events run between every bounded parsing batch.
+        await yieldWork();
+      }
+      entry.mtimeMs = version.mtimeMs;
+      const latest = await statAsync(entry.path);
+      if (!current()) return;
+      if (sameVersion(version, latest)) {
+        entry.result = entry.tracker.read();
+        entry.version = version;
+      } else if (!sameFile(version, latest) || latest.size <= version.size) {
+        // A replacement/rewrite cannot reuse the incremental tracker.
+        cache.delete(key);
+      }
+      // Appended bytes are picked up on the next poll. Until then, do not
+      // publish an older request that may already have a matching reply.
+    } catch {
+      if (current()) cache.delete(key);
+    } finally {
+      await file?.close().catch(() => {});
+    }
+  }
+
+  function requestFor(task) {
     if (!task?.rolloutPath) return undefined;
     const key = task.id ?? task.rolloutPath;
-    let fd;
     try {
-      const stat = statSync(task.rolloutPath);
+      const version = statSync(task.rolloutPath);
       let entry = cache.get(key);
       if (
         !entry ||
         entry.path !== task.rolloutPath ||
-        entry.ino !== stat.ino ||
-        entry.dev !== stat.dev ||
-        stat.size < entry.offset ||
-        (stat.size === entry.offset && stat.mtimeMs !== entry.mtimeMs)
-      )
+        !sameFile(entry, version) ||
+        version.size < entry.offset ||
+        (!entry.job &&
+          version.size === entry.offset &&
+          version.mtimeMs !== entry.mtimeMs)
+      ) {
         entry = {
           path: task.rolloutPath,
-          ino: stat.ino,
-          dev: stat.dev,
+          ino: version.ino,
+          dev: version.dev,
           offset: 0,
-          tail: Buffer.alloc(0),
+          parts: [],
+          bytes: 0,
           skip: false,
           tracker: createRequestTracker(),
         };
+      }
       cache.delete(key);
       cache.set(key, entry);
       while (cache.size > 32) cache.delete(cache.keys().next().value);
-      if (entry.offset === stat.size && entry.mtimeMs === stat.mtimeMs)
-        return entry.tracker.read();
-      fd = openSync(task.rolloutPath, "r");
-      const size = fstatSync(fd).size;
-      while (entry.offset < size) {
-        const chunk = Buffer.alloc(Math.min(CHUNK, size - entry.offset)),
-          n = readSync(fd, chunk, 0, chunk.length, entry.offset);
-        if (!n) break;
-        entry.offset += n;
-        const data = Buffer.concat([entry.tail, chunk.subarray(0, n)]);
-        let start = 0,
-          end;
-        while ((end = data.indexOf(10, start)) !== -1) {
-          if (!entry.skip && end - start <= MAX_LINE) {
-            try {
-              entry.tracker.consume(
-                JSON.parse(data.toString("utf8", start, end)),
-              );
-            } catch {}
-          }
-          entry.skip = false;
-          start = end + 1;
-        }
-        entry.tail = Buffer.from(data.subarray(start));
-        if (entry.tail.length > MAX_LINE) {
-          entry.tail = Buffer.alloc(0);
-          entry.skip = true;
-        }
+      if (entry.version && sameVersion(entry.version, version))
+        return entry.result;
+      entry.result = undefined;
+      entry.version = undefined;
+      if (!entry.job) {
+        const job = scan(key, entry, version);
+        entry.job = job;
+        jobs.add(job);
+        void job.finally(() => {
+          entry.job = undefined;
+          jobs.delete(job);
+        });
       }
-      entry.mtimeMs = stat.mtimeMs;
-      return entry.tracker.read();
+      return undefined;
     } catch {
       cache.delete(key);
       return undefined;
-    } finally {
-      if (fd !== undefined) closeSync(fd);
     }
+  }
+  // Cancels obsolete scans on controller shutdown without waiting on disk.
+  requestFor.clear = () => cache.clear();
+  // A deterministic drain for fixture tests and private performance diagnostics.
+  requestFor.idle = async () => {
+    while (jobs.size) await Promise.all([...jobs]);
   };
+  return requestFor;
 }

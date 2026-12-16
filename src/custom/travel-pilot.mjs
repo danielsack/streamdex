@@ -1015,6 +1015,7 @@ export function installTravelPilot(deps) {
       timer = undefined;
       generation++;
       observationAbort?.abort();
+      requestFor.clear?.();
       pressed.clear();
       utilityPresses.clear();
       if (dictation)
