@@ -344,3 +344,47 @@ test("live approvals redraw cards and clear without native polling or read ackno
   assert.equal(f.calls.length, reads);
   assert.equal(f.acknowledgements.length, 0);
 });
+
+test("a completed and read card retires only an old question, preserving newer and live requests", async (t) => {
+  const f = fixture();
+  t.after(() => f.pilot.stop());
+  f.response({ ok: false, appRunning: true, reason: "no-focus" });
+  const question = {
+    kind: "question",
+    id: "prompt-a",
+    title: "Choose a format",
+  };
+  const done = f.time() - 5000;
+  f.task({
+    pendingRequest: question,
+    status: "unread",
+    completedAt: done,
+    lastEventAt: done,
+  });
+  await f.mount();
+  await f.pilot.poll();
+  assert.equal(f.status(), "needs-input");
+  f.task({ status: "read" });
+  await f.pilot.poll({ localOnly: true });
+  assert.equal(f.status(), "read");
+  assert.equal(f.frame().request, undefined);
+  assert.equal(f.frame().sessions[0].pendingRequest, undefined);
+  for (const kind of ["approval", "question"]) {
+    f.liveRequest({ id: "active", kind });
+    await f.pilot.poll({ localOnly: true });
+    assert.equal(f.status(), "needs-input");
+    assert.equal(f.frame().request.id, "active");
+  }
+  f.liveRequest(undefined);
+  for (const change of [
+    { pendingRequest: { kind: "plan" } },
+    { pendingRequest: { kind: "approval" } },
+    { pendingRequest: question, lastEventAt: done + 1 },
+    { status: "running", completedAt: undefined },
+  ]) {
+    f.task(change);
+    await f.pilot.poll({ localOnly: true });
+    assert.equal(f.status(), "needs-input");
+  }
+  assert.equal(f.acknowledgements.length, 0);
+});

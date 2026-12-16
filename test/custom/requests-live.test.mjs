@@ -33,13 +33,14 @@ class Socket extends EventEmitter {
     this.emit("close");
   }
 }
-function harness() {
+function harness(readBadges) {
   let time = 100000,
     changes = 0;
   const sockets = [];
   const observer = createLiveInputObserver("/fixture", {
     now: () => time,
     secure: () => true,
+    readBadges,
     connect: () => {
       const s = new Socket();
       sockets.push(s);
@@ -495,4 +496,21 @@ test("a snapshot above the wire budget is drained without resetting other chats"
   } finally {
     h.observer.stop();
   }
+});
+
+test("a fresh stream overrides the sidebar even when it reports no pending requests", async (t) => {
+  let probes = 0;
+  const h = harness(async () => {
+    probes++;
+    return [];
+  });
+  t.after(() => h.observer.stop());
+  const task = { id, title: "Review draft", status: "running" };
+  h.snapshot(state());
+  h.observer.update([id], [task]);
+  assert.equal(probes, 0);
+  assert.equal(h.observer.requestFor(task), undefined);
+  h.patches([{ op: "add", path: ["requests", 0], value: approval }]);
+  assert.equal(h.observer.requestFor(task).kind, "approval");
+  assert.equal(probes, 0);
 });

@@ -1,4 +1,5 @@
 import net from "node:net";
+import { createSidebarObserver } from "./sidebar-approvals.mjs";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -185,6 +186,12 @@ export function createLiveInputObserver(codexHome, options = {}) {
       if (!disposed) options.onChange?.();
     });
   };
+  const sidebar = createSidebarObserver(codexHome, {
+    now,
+    onChange: changed,
+    read: options.readBadges,
+    databasePath: options.databasePath,
+  });
   function clear(entry) {
     const had = !!entry.projection;
     entry.projection = undefined;
@@ -482,7 +489,7 @@ export function createLiveInputObserver(codexHome, options = {}) {
   const timer = setInterval(tick, 1000);
   timer.unref?.();
   return {
-    update(ids) {
+    update(ids, tasks = [], allowRead = true) {
       if (disposed) return;
       const selected = new Set(ids.filter(uuid).slice(0, 9));
       for (const [id, entry] of targets)
@@ -494,13 +501,28 @@ export function createLiveInputObserver(codexHome, options = {}) {
         }
       for (const id of selected)
         if (!targets.has(id)) targets.set(id, { checkedAt: 0 });
+      sidebar?.update(
+        tasks.filter(
+          (task) =>
+            task && selected.has(task.id) && !targets.get(task.id)?.projection,
+        ),
+        allowRead,
+      );
       if (!targets.size) drop();
       else tick();
     },
     requestFor(task) {
-      return pendingLiveInput(targets.get(task?.id)?.projection);
+      const entry = targets.get(task?.id);
+      if (entry)
+        return entry.projection
+          ? pendingLiveInput(entry.projection)
+          : sidebar?.requestFor(task);
+    },
+    pause() {
+      sidebar?.pause();
     },
     stop() {
+      sidebar?.stop();
       for (const [id, entry] of targets) following(id, entry, false);
       disposed = true;
       clearInterval(timer);

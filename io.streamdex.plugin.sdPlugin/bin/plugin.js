@@ -2348,7 +2348,7 @@ var require_websocket = __commonJS({
     var http = __require("http");
     var net2 = __require("net");
     var tls = __require("tls");
-    var { randomBytes, createHash: createHash2 } = __require("crypto");
+    var { randomBytes, createHash: createHash3 } = __require("crypto");
     var { Duplex, Readable } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -3016,7 +3016,7 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash2("sha1").update(key + GUID).digest("base64");
+        const digest = createHash3("sha1").update(key + GUID).digest("base64");
         if (res.headers["sec-websocket-accept"] !== digest) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
@@ -3388,7 +3388,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter2 = __require("events");
     var http = __require("http");
     var { Duplex } = __require("stream");
-    var { createHash: createHash2 } = __require("crypto");
+    var { createHash: createHash3 } = __require("crypto");
     var extension2 = require_extension();
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
@@ -3695,7 +3695,7 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash2("sha1").update(key + GUID).digest("base64");
+        const digest = createHash3("sha1").update(key + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
@@ -5063,13 +5063,13 @@ init_define_STREAMDECK_CODEX_BUILD();
 // node_modules/@elgato/utils/dist/promises.js
 init_define_STREAMDECK_CODEX_BUILD();
 function withResolvers() {
-  let resolve5;
+  let resolve6;
   let reject;
   const promise2 = new Promise((res, rej) => {
-    resolve5 = res;
+    resolve6 = res;
     reject = rej;
   });
-  return { promise: promise2, resolve: resolve5, reject };
+  return { promise: promise2, resolve: resolve6, reject };
 }
 
 // node_modules/@elgato/utils/dist/strings.js
@@ -16979,8 +16979,8 @@ var settings = {
    * @returns Promise containing the plugin's global settings.
    */
   getGlobalSettings: () => {
-    return new Promise((resolve5) => {
-      connection.once("didReceiveGlobalSettings", (ev) => resolve5(ev.payload.settings));
+    return new Promise((resolve6) => {
+      connection.once("didReceiveGlobalSettings", (ev) => resolve6(ev.payload.settings));
       connection.send({
         event: "getGlobalSettings",
         context: connection.registrationParameters.pluginUUID,
@@ -17388,7 +17388,7 @@ var Action = class extends ActionContext {
    * @returns The payload from the received event.
    */
   async #fetch(command2, event) {
-    const { resolve: resolve5, reject, promise: promise2 } = withResolvers();
+    const { resolve: resolve6, reject, promise: promise2 } = withResolvers();
     const timeoutId = setTimeout(() => {
       listener.dispose();
       reject("The request timed out");
@@ -17397,7 +17397,7 @@ var Action = class extends ActionContext {
       if (ev.context == this.id) {
         clearTimeout(timeoutId);
         listener.dispose();
-        resolve5(ev);
+        resolve6(ev);
       }
     });
     await connection.send({
@@ -18058,8 +18058,8 @@ function openUrl(url2) {
 function getSecrets() {
   requiresVersion(6.9, connection.version, "Secrets");
   requiresSDKVersion(3, "Secrets");
-  return new Promise((resolve5) => {
-    connection.once("didReceiveSecrets", (ev) => resolve5(ev.payload.secrets));
+  return new Promise((resolve6) => {
+    connection.once("didReceiveSecrets", (ev) => resolve6(ev.payload.secrets));
     connection.send({
       event: "getSecrets",
       context: connection.registrationParameters.pluginUUID
@@ -18181,8 +18181,8 @@ var plugin_default = streamDeck;
 
 // src/plugin.ts
 import { chmodSync as chmodSync2 } from "node:fs";
-import { fileURLToPath as fileURLToPath6 } from "node:url";
-import { join as join8 } from "node:path";
+import { fileURLToPath as fileURLToPath7 } from "node:url";
+import { join as join9 } from "node:path";
 
 // src/actions/workdesk.ts
 init_define_STREAMDECK_CODEX_BUILD();
@@ -18319,7 +18319,7 @@ function terminateAndReap(child, {
     return Promise.resolve(true);
   }
   child.stdin?.end();
-  return new Promise((resolve5) => {
+  return new Promise((resolve6) => {
     let settled = false;
     const timers = [];
     const finish = (reaped) => {
@@ -18327,7 +18327,7 @@ function terminateAndReap(child, {
       settled = true;
       for (const timer of timers) clearTimeout(timer);
       child.removeListener("exit", onExit);
-      resolve5(reaped);
+      resolve6(reaped);
     };
     const onExit = () => finish(true);
     child.once("exit", onExit);
@@ -19131,13 +19131,13 @@ var AppServerRpcClient = class {
       );
     }
     const id = this.#nextId++;
-    return new Promise((resolve5, reject) => {
+    return new Promise((resolve6, reject) => {
       const timeout = setTimeout(() => {
         this.#pending.delete(id);
         reject(new Error(`Codex app server timed out during ${method}`));
       }, timeoutMs);
       timeout.unref();
-      this.#pending.set(id, { method, resolve: resolve5, reject, timeout });
+      this.#pending.set(id, { method, resolve: resolve6, reject, timeout });
       this.#write({ id, method, params });
     });
   }
@@ -21173,7 +21173,7 @@ function createNativeCaller(helper2, prefix = []) {
     const signal = ["read", "globals"].includes(command2) ? options.signal : void 0;
     if (signal?.aborted)
       return Promise.resolve({ ok: false, reason: "superseded" });
-    return new Promise((resolve5) => {
+    return new Promise((resolve6) => {
       let response, escalation, cancelled = false;
       const child = execFile2(
         helper2,
@@ -21202,7 +21202,7 @@ function createNativeCaller(helper2, prefix = []) {
       child.once("close", () => {
         clearTimeout(escalation);
         signal?.removeEventListener("abort", cancel);
-        resolve5(
+        resolve6(
           cancelled ? { ok: false, reason: "superseded" } : response || { ok: false, reason: "helper-unavailable" }
         );
       });
@@ -21213,13 +21213,127 @@ function createNativeCaller(helper2, prefix = []) {
 }
 
 // src/custom/travel-pilot.mjs
-import { fileURLToPath as fileURLToPath3 } from "node:url";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // src/custom/codex-live-input.mjs
 init_define_STREAMDECK_CODEX_BUILD();
 import net from "node:net";
+
+// src/custom/sidebar-approvals.mjs
+init_define_STREAMDECK_CODEX_BUILD();
+import { execFile as execFile3 } from "node:child_process";
+import { createHash as createHash2 } from "node:crypto";
+import { homedir as homedir4 } from "node:os";
+import { join as join6, resolve as resolve4 } from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
+var interval = 2400;
+var lifetime = 5e3;
+var hash2 = (title) => createHash2("sha256").update(title).digest("hex");
+var eligible = (task) => task && ["running", "thinking", "idle", "stale"].includes(task.status) && typeof task.title === "string" && task.title.length > 0 && Buffer.byteLength(task.title) <= 512;
+function probe(signal) {
+  return new Promise((accept, reject) => {
+    const path5 = fileURLToPath3(new URL("./sidebar-approvals", import.meta.url));
+    execFile3(
+      path5,
+      ["--read"],
+      { signal, timeout: 950, killSignal: "SIGKILL", maxBuffer: 8192 },
+      (err, stdout) => {
+        if (err) return reject(err);
+        try {
+          accept(JSON.parse(stdout));
+        } catch (e) {
+          reject(e);
+        }
+      }
+    );
+  });
+}
+function createSidebarObserver(home, { now = Date.now, onChange, read = probe, databasePath } = {}) {
+  if (read === probe && (process.platform !== "darwin" || !home || resolve4(home) !== join6(homedir4(), ".codex") || !databasePath || resolve4(databasePath) !== join6(homedir4(), ".codex", "state_5.sqlite")))
+    return;
+  let next = 0, sampled = 0, flight, stopped = false;
+  let selected = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map();
+  function replace(rows) {
+    const changed = pending.size !== rows.size || [...rows].some(([id, name]) => pending.get(id) !== name);
+    pending = rows;
+    if (changed && !stopped) onChange?.();
+  }
+  function pause() {
+    flight?.abort();
+    next = Math.max(next, now() + 700);
+  }
+  return {
+    update(tasks, allowRead = true) {
+      if (stopped) return;
+      const candidates = /* @__PURE__ */ new Map();
+      for (const task of tasks.slice(0, 9))
+        if (eligible(task)) candidates.set(task.id, hash2(task.title));
+      selected = candidates;
+      const time3 = now();
+      if (pending.size)
+        replace(
+          new Map(
+            [...pending].filter(
+              ([id, name]) => selected.get(id) === name && time3 >= sampled && time3 - sampled < lifetime
+            )
+          )
+        );
+      if (!selected.size) {
+        flight?.abort();
+        next = 0;
+        return;
+      }
+      if (!allowRead || flight || time3 < next && next - time3 <= 1e4) return;
+      next = time3 + interval;
+      const control = new AbortController();
+      flight = control;
+      void (async () => {
+        try {
+          const rows = await read(control.signal);
+          if (stopped || control.signal.aborted) return;
+          if (!Array.isArray(rows) || rows.length > 24 || now() < time3 || now() - time3 >= lifetime)
+            throw Error("invalid badge scan");
+          const accepted = /* @__PURE__ */ new Map();
+          for (const row of rows) {
+            if (typeof row?.nameHash !== "string" || typeof row.id !== "string")
+              throw Error("invalid badge");
+            if (candidates.get(row.id) === row.nameHash && selected.get(row.id) === row.nameHash)
+              accepted.set(row.id, row.nameHash);
+          }
+          sampled = time3;
+          replace(accepted);
+        } catch {
+          if (!control.signal.aborted && !stopped) {
+            next = now() + 1e4;
+            replace(/* @__PURE__ */ new Map());
+          }
+        } finally {
+          flight = void 0;
+        }
+      })();
+    },
+    requestFor(task) {
+      const age = now() - sampled;
+      if (!stopped && age >= 0 && age < lifetime && eligible(task) && pending.has(task.id) && pending.get(task.id) === hash2(task.title))
+        return {
+          id: "sidebar-approval",
+          kind: "approval",
+          title: "Permission required in Codex"
+        };
+    },
+    pause,
+    stop() {
+      stopped = true;
+      flight?.abort();
+      pending.clear();
+      selected.clear();
+    }
+  };
+}
+
+// src/custom/codex-live-input.mjs
 import { lstatSync } from "node:fs";
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
 
 // src/custom/input-metadata.mjs
@@ -21526,9 +21640,9 @@ function pendingLiveInput(projection) {
 function createLiveInputObserver(codexHome, options = {}) {
   const now = options.now || Date.now;
   const connect = options.connect || ((path5) => net.createConnection(path5));
-  const socketPath = codexHome && join6(codexHome, "ipc", "ipc.sock");
+  const socketPath = codexHome && join7(codexHome, "ipc", "ipc.sock");
   const secure = options.secure || (() => {
-    const dir = lstatSync(join6(codexHome, "ipc")), file2 = lstatSync(socketPath);
+    const dir = lstatSync(join7(codexHome, "ipc")), file2 = lstatSync(socketPath);
     return dir.isDirectory() && file2.isSocket() && dir.uid === process.getuid() && file2.uid === process.getuid() && !(dir.mode & 63) && !(file2.mode & 63);
   });
   const targets2 = /* @__PURE__ */ new Map(), outstanding = /* @__PURE__ */ new Map();
@@ -21542,6 +21656,12 @@ function createLiveInputObserver(codexHome, options = {}) {
       if (!disposed) options.onChange?.();
     });
   };
+  const sidebar = createSidebarObserver(codexHome, {
+    now,
+    onChange: changed,
+    read: options.readBadges,
+    databasePath: options.databasePath
+  });
   function clear(entry) {
     const had = !!entry.projection;
     entry.projection = void 0;
@@ -21806,7 +21926,7 @@ function createLiveInputObserver(codexHome, options = {}) {
   const timer = setInterval(tick, 1e3);
   timer.unref?.();
   return {
-    update(ids) {
+    update(ids, tasks = [], allowRead = true) {
       if (disposed) return;
       const selected = new Set(ids.filter(uuid3).slice(0, 9));
       for (const [id, entry] of targets2)
@@ -21818,13 +21938,25 @@ function createLiveInputObserver(codexHome, options = {}) {
         }
       for (const id of selected)
         if (!targets2.has(id)) targets2.set(id, { checkedAt: 0 });
+      sidebar?.update(
+        tasks.filter(
+          (task) => task && selected.has(task.id) && !targets2.get(task.id)?.projection
+        ),
+        allowRead
+      );
       if (!targets2.size) drop();
       else tick();
     },
     requestFor(task) {
-      return pendingLiveInput(targets2.get(task?.id)?.projection);
+      const entry = targets2.get(task?.id);
+      if (entry)
+        return entry.projection ? pendingLiveInput(entry.projection) : sidebar?.requestFor(task);
+    },
+    pause() {
+      sidebar?.pause();
     },
     stop() {
+      sidebar?.stop();
       for (const [id, entry] of targets2) following(id, entry, false);
       disposed = true;
       clearInterval(timer);
@@ -22296,7 +22428,7 @@ import {
   statSync as statSync7,
   realpathSync as realpathSync2
 } from "node:fs";
-import { dirname as dirname4, basename as basename3, resolve as resolve4 } from "node:path";
+import { dirname as dirname4, basename as basename3, resolve as resolve5 } from "node:path";
 function createReadLedger(path5, logger2 = { warn() {
 } }) {
   let seen = {};
@@ -22353,7 +22485,7 @@ var canonical = (path5) => {
   try {
     return realpathSync2(path5);
   } catch {
-    return resolve4(path5);
+    return resolve5(path5);
   }
 };
 function projectName(task, state = {}) {
@@ -22392,7 +22524,7 @@ function createProjectResolver(path5) {
 }
 
 // src/custom/travel-pilot.mjs
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 var STALE_MS = 30 * 60 * 1e3;
 var HOLD_MS = 800;
 var MAX_FRAME_AGE = 5500;
@@ -22539,7 +22671,7 @@ function sameGesture(start, current, now = Date.now()) {
   return !a.hold || now - start.at >= HOLD_MS;
 }
 var nativeCall = createNativeCaller(
-  fileURLToPath3(new URL("./travel-ui-control", import.meta.url))
+  fileURLToPath4(new URL("./travel-ui-control", import.meta.url))
 );
 function installTravelPilot(deps) {
   const {
@@ -22564,17 +22696,25 @@ function installTravelPilot(deps) {
     );
   const requestFor = deps.requestFor || createRequestReader();
   const liveInput = deps.liveInput || createLiveInputObserver(store.codexHome, {
+    databasePath: store.databasePath,
     onChange: () => void poll({ localOnly: true })
   });
   const resolveRead = createCodexReadResolver(
-    store.codexHome ? join7(store.codexHome, ".codex-global-state.json") : void 0
+    store.codexHome ? join8(store.codexHome, ".codex-global-state.json") : void 0
   );
-  const withRequest = (task) => task ? {
-    ...resolveRead(task),
-    pendingRequest: liveInput.requestFor(task) || requestFor(task)
-  } : task;
+  const withRequest = (task) => {
+    if (!task) return task;
+    const resolved = resolveRead(task);
+    const live = liveInput.requestFor(task);
+    const historical = live ? void 0 : requestFor(task);
+    const retired = historical?.kind === "question" && resolved.status === "read" && Number.isFinite(resolved.completedAt) && resolved.completedAt > 0 && resolved.completedAt === resolved.lastEventAt;
+    return {
+      ...resolved,
+      pendingRequest: live || (retired ? void 0 : historical)
+    };
+  };
   const resolveProject = deps.projectName || createProjectResolver(
-    store.codexHome ? join7(store.codexHome, ".codex-global-state.json") : void 0
+    store.codexHome ? join8(store.codexHome, ".codex-global-state.json") : void 0
   );
   const modes = /* @__PURE__ */ new Map(), utilityPresses = /* @__PURE__ */ new Map(), pendingUtilities = /* @__PURE__ */ new Set();
   let voiceObserver;
@@ -22731,7 +22871,11 @@ function installTravelPilot(deps) {
     }
     try {
       const sessions = store.sessions(8).map(withRequest), focus2 = withRequest(store.focusedThread());
-      liveInput.update([...sessions.map((task) => task.id), focus2?.id]);
+      liveInput.update(
+        [...sessions.map((task) => task.id), focus2?.id],
+        [...sessions, focus2],
+        !busy && !localOnly && !appOffline
+      );
       if (frame.focus?.id !== focus2?.id) {
         generation++;
         readCandidate = void 0;
@@ -22884,6 +23028,7 @@ function installTravelPilot(deps) {
     const startedAt = monotonicNow();
     let timing = {}, confirmedAt, success2 = false;
     busy = true;
+    liveInput.pause?.();
     generation++;
     frame.transitioning = true;
     frame.openingId = snapshot?.id;
@@ -23053,6 +23198,7 @@ function installTravelPilot(deps) {
       return;
     }
     busy = true;
+    liveInput.pause?.();
     try {
       if (start.command.operation === "native") {
         const result = await call(
@@ -23198,17 +23344,17 @@ function installTravelPilot(deps) {
 
 // src/custom/travel-voice.mjs
 init_define_STREAMDECK_CODEX_BUILD();
-import { execFile as execFile4 } from "node:child_process";
+import { execFile as execFile5 } from "node:child_process";
 import { promisify as promisify3 } from "node:util";
-import { fileURLToPath as fileURLToPath4 } from "node:url";
+import { fileURLToPath as fileURLToPath5 } from "node:url";
 import { readFileSync as readFileSync7 } from "node:fs";
 
 // src/custom/travel-more.mjs
 init_define_STREAMDECK_CODEX_BUILD();
 import { readFileSync as readFileSync6 } from "node:fs";
-import { execFile as execFile3 } from "node:child_process";
+import { execFile as execFile4 } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
-var run2 = promisify2(execFile3);
+var run2 = promisify2(execFile4);
 var icons2 = JSON.parse(
   readFileSync6(new URL("./icons.json", import.meta.url), "utf8")
 );
@@ -23331,8 +23477,8 @@ function installTravelMore({
 }
 
 // src/custom/travel-voice.mjs
-var run3 = promisify3(execFile4);
-var helper = fileURLToPath4(new URL("./voice-control", import.meta.url));
+var run3 = promisify3(execFile5);
+var helper = fileURLToPath5(new URL("./voice-control", import.meta.url));
 var icons3 = JSON.parse(
   readFileSync7(new URL("./icons.json", import.meta.url))
 );
@@ -23484,7 +23630,7 @@ function installTravelVoice({
   logger: logger2,
   call = nativeVoice,
   now = Date.now,
-  interval = 1500
+  interval: interval2 = 1500
 }) {
   const visible = /* @__PURE__ */ new Map(), pressed = /* @__PURE__ */ new Map(), notices = /* @__PURE__ */ new Map(), clients = /* @__PURE__ */ new Map(), displayed = /* @__PURE__ */ new Map();
   let stopped = false, actionBusy = false, generation = 0, signature = "";
@@ -23615,11 +23761,11 @@ function installTravelVoice({
     notices.delete(e.action.id);
     return oldDisappear?.call(this, e);
   };
-  const timer = interval ? setInterval(
+  const timer = interval2 ? setInterval(
     () => void poll().catch(
       (e) => logger2?.warn("Travel Voice poll: " + String(e))
     ),
-    interval
+    interval2
   ) : void 0;
   timer?.unref?.();
   return {
@@ -23653,9 +23799,9 @@ function installTravelVoice({
 
 // src/custom/plus-v2.mjs
 init_define_STREAMDECK_CODEX_BUILD();
-import { execFile as execFile5 } from "node:child_process";
+import { execFile as execFile6 } from "node:child_process";
 import { promisify as promisify4 } from "node:util";
-import { fileURLToPath as fileURLToPath5 } from "node:url";
+import { fileURLToPath as fileURLToPath6 } from "node:url";
 
 // src/custom/plus-v2-visuals.mjs
 init_define_STREAMDECK_CODEX_BUILD();
@@ -23847,7 +23993,7 @@ function stripSvg(column, {
 }
 
 // src/custom/plus-v2.mjs
-var run4 = promisify4(execFile5);
+var run4 = promisify4(execFile6);
 var PROFILE = "streamdex-plus";
 var clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 function touchSide(payload) {
@@ -23861,7 +24007,7 @@ function sameContext(a, b, side2) {
 async function codexNative(...args) {
   try {
     const { stdout } = await run4(
-      fileURLToPath5(new URL("./travel-ui-control", import.meta.url)),
+      fileURLToPath6(new URL("./travel-ui-control", import.meta.url)),
       args,
       { timeout: 5e3, maxBuffer: 65536 }
     );
@@ -24282,7 +24428,7 @@ function createReasoningController({
 
 // src/plugin.ts
 for (const name of ["codex-ui-control", "travel-ui-control", "voice-control"])
-  chmodSync2(fileURLToPath6(new URL("./" + name, import.meta.url)), 493);
+  chmodSync2(fileURLToPath7(new URL("./" + name, import.meta.url)), 493);
 var workdesk = new WorkdeskAction();
 var agentStatus = new AgentStatusAction();
 var command = new CommandAction();
@@ -24306,7 +24452,7 @@ var travelPilot = installTravelPilot({
   ...common,
   agentStatus,
   commandHandler: command,
-  readStatePath: join8(stateDirectory, "read.json"),
+  readStatePath: join9(stateDirectory, "read.json"),
   settingsTargets: {}
 });
 var travelVoice = installTravelVoice({ ...common, travelPilot });
