@@ -251,7 +251,15 @@ export function installTravelPilot(deps) {
     logger.info(
       `Travel restored ${ledger.restore(store)} read acknowledgements`,
     );
-  const requestFor = deps.requestFor || createRequestReader();
+  const requestFor =
+    deps.requestFor ||
+    createRequestReader({
+      onChange: () => {
+        void poll({ localOnly: true }).catch(() =>
+          logger.warn("Question refresh failed"),
+        );
+      },
+    });
   const liveInput =
     deps.liveInput ||
     createLiveInputObserver(store.codexHome, {
@@ -399,6 +407,14 @@ export function installTravelPilot(deps) {
         projectName: resolveProject(snapshot),
         opening: !!snapshot && frame.openingId === snapshot.id,
       };
+      // Keep the key steady while a previously confirmed question is rechecked.
+      // The control pair and gesture validation still see only current requests.
+      if (
+        (task.status === "running" || task.status === "thinking") &&
+        snapshot.status !== "read" &&
+        requestFor.checkingQuestion?.(snapshot)
+      )
+        task.status = "needs-input";
       // Navigation proves selection, not the availability of action controls.
       if (
         !frame.transitioning &&

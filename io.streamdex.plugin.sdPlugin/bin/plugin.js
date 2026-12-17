@@ -22103,12 +22103,26 @@ function createRequestTracker() {
   return { consume, read };
 }
 function createRequestReader({
+  onChange,
   now = () => performance.now(),
   yieldWork = (ms) => ms ? sleep(ms) : yieldToEventLoop()
 } = {}) {
   const cache = /* @__PURE__ */ new Map(), jobs = /* @__PURE__ */ new Set(), CHUNK = 256 * 1024, MAX_LINE = 8 * 1024 * 1024;
   const sameFile2 = (a, b) => a.ino === b.ino && a.dev === b.dev;
   const sameVersion = (a, b) => sameFile2(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+  const grew = (before, after) => sameFile2(before, after) && after.size > before.size;
+  const unchangedOrGrew = (before, after) => sameVersion(before, after) || grew(before, after);
+  async function notify() {
+    try {
+      await onChange?.();
+    } catch {
+    }
+  }
+  function discard(key) {
+    const checking = cache.get(key)?.recheck;
+    cache.delete(key);
+    if (checking && onChange) queueMicrotask(notify);
+  }
   let nextRead = 0;
   function waitForRead() {
     const time3 = now();
@@ -22154,8 +22168,8 @@ function createRequestReader({
       await waitForRead();
       if (!current()) return;
       file2 = await open(entry.path, "r");
-      if (!sameVersion(version2, await file2.stat())) {
-        if (current()) cache.delete(key);
+      if (!unchangedOrGrew(version2, await file2.stat())) {
+        if (current()) discard(key);
         return;
       }
       const chunk = Buffer.alloc(CHUNK);
@@ -22176,14 +22190,21 @@ function createRequestReader({
       entry.mtimeMs = version2.mtimeMs;
       const latest = await statAsync(entry.path);
       if (!current()) return;
+      if (entry.recheck && !unchangedOrGrew(entry.recheck.version, latest)) {
+        discard(key);
+        return;
+      }
       if (sameVersion(version2, latest)) {
         entry.result = entry.tracker.read();
         entry.version = version2;
-      } else if (!sameFile2(version2, latest) || latest.size <= version2.size) {
-        cache.delete(key);
-      }
+        const changed = !!entry.recheck || entry.result?.kind === "question";
+        entry.recheck = void 0;
+        return changed;
+      } else if (!grew(version2, latest)) {
+        discard(key);
+      } else if (entry.recheck) entry.recheck.version = latest;
     } catch {
-      if (current()) cache.delete(key);
+      if (current()) discard(key);
     } finally {
       await file2?.close().catch(() => {
       });
@@ -22195,8 +22216,10 @@ function createRequestReader({
     try {
       const version2 = statSync6(task.rolloutPath);
       let entry = cache.get(key);
-      if (!entry || entry.path !== task.rolloutPath || !sameFile2(entry, version2) || version2.size < entry.offset || !entry.job && version2.size === entry.offset && version2.mtimeMs !== entry.mtimeMs) {
+      if (!entry || entry.id !== task.id || entry.path !== task.rolloutPath || !sameFile2(entry, version2) || entry.recheck && !unchangedOrGrew(entry.recheck.version, version2) || version2.size < entry.offset || !entry.job && version2.size === entry.offset && version2.mtimeMs !== entry.mtimeMs) {
+        discard(key);
         entry = {
+          id: task.id,
           path: task.rolloutPath,
           ino: version2.ino,
           dev: version2.dev,
@@ -22212,23 +22235,41 @@ function createRequestReader({
       while (cache.size > 32) cache.delete(cache.keys().next().value);
       if (entry.version && sameVersion(entry.version, version2))
         return entry.result;
+      if (entry.recheck) entry.recheck.version = version2;
+      else if (task.id && entry.result?.kind === "question" && grew(entry.version, version2))
+        entry.recheck = { since: now(), version: version2 };
       entry.result = void 0;
       entry.version = void 0;
       if (!entry.job) {
         const job = scan(key, entry, version2);
         entry.job = job;
         jobs.add(job);
-        void job.finally(() => {
+        void job.then((changed) => {
           entry.job = void 0;
           jobs.delete(job);
+          if (changed && cache.get(key) === entry && entry.version === version2)
+            void notify();
         });
       }
       return void 0;
     } catch {
-      cache.delete(key);
+      discard(key);
       return void 0;
     }
   }
+  requestFor.checkingQuestion = (task) => {
+    const entry = task?.id && cache.get(task.id);
+    if (!entry?.recheck || entry.path !== task.rolloutPath) return false;
+    const age = now() - entry.recheck.since;
+    if (age < 0 || age >= 3e3) return false;
+    try {
+      if (unchangedOrGrew(entry.recheck.version, statSync6(entry.path)))
+        return true;
+    } catch {
+    }
+    discard(task.id);
+    return false;
+  };
   requestFor.clear = () => {
     cache.clear();
     nextRead = 0;
@@ -22790,7 +22831,13 @@ function installTravelPilot(deps) {
     logger2.info(
       `Travel restored ${ledger.restore(store)} read acknowledgements`
     );
-  const requestFor = deps.requestFor || createRequestReader();
+  const requestFor = deps.requestFor || createRequestReader({
+    onChange: () => {
+      void poll({ localOnly: true }).catch(
+        () => logger2.warn("Question refresh failed")
+      );
+    }
+  });
   const liveInput = deps.liveInput || createLiveInputObserver(store.codexHome, {
     databasePath: store.databasePath,
     onChange: () => void poll({ localOnly: true })
@@ -22893,6 +22940,8 @@ function installTravelPilot(deps) {
         projectName: resolveProject(snapshot),
         opening: !!snapshot && frame.openingId === snapshot.id
       };
+      if ((task.status === "running" || task.status === "thinking") && snapshot.status !== "read" && requestFor.checkingQuestion?.(snapshot))
+        task.status = "needs-input";
       if (!frame.transitioning && !frame.offline && frame.selection && now() - frame.selection.at <= MAX_FRAME_AGE && frame.selection.threadId === frame.focus?.id && frame.selection.threadId === snapshot?.id)
         task.active = true;
       if (notices.has(action2.id)) task.title = notices.get(action2.id);

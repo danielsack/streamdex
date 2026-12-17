@@ -6,9 +6,9 @@ User-visible changes are recorded here. Versions follow [Semantic Versioning](ht
 
 ### Fixed
 
+- An unanswered question keeps its INPUT label during short progress updates. The key refreshes when a reply or dismissal is confirmed.
 - Task lists use the chat date index when available, and history reads share a speed limit across cards. Large histories can take longer to check for unanswered questions after a restart.
 - Stream Deck+ and Mobile share background checks. Voice and sidebar checks slow down when idle. Active sessions, pending approvals, and button presses keep their regular checks.
-
 - Task buttons stay responsive while Streamdex checks long chat histories for unanswered questions. Only a complete scan of the current file can supply a historical request.
 - Stream Deck+ light and volume dials respond independently of chat refreshes. Rapid turns are grouped in order, and switching pages cancels queued adjustments.
 
