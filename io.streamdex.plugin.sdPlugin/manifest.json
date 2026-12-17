@@ -56,7 +56,7 @@
           "Rotate": "Adjust light brightness, temperature, or volume",
           "Push": "Toggle assigned light or mute volume",
           "Touch": "Run the labelled task control",
-          "LongTouch": "Hold ACCEPT to approve the visible request"
+          "LongTouch": "Open the current request in Codex for review"
         }
       },
       "States": [

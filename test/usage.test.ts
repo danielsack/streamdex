@@ -13,12 +13,11 @@ import { usageKeySvg } from "../src/lib/visuals.js";
 
 describe("usage refresh off the tick", () => {
   function storeWith(fetcher: () => Promise<UsageSnapshot>) {
+    const codexHome = mkdtempSync(join(tmpdir(), "usage-"));
     return new CodexStore({
       usageFetcher: fetcher,
-      databasePath: join(
-        mkdtempSync(join(tmpdir(), "usage-")),
-        "missing.sqlite",
-      ),
+      codexHome,
+      databasePath: join(codexHome, "missing.sqlite"),
     });
   }
 

@@ -10,7 +10,8 @@ import {
 } from "../../src/custom/travel-pilot.mjs";
 
 function fixture({ useHistory = false } = {}) {
-  let now = 1800000000000;
+  let now = 1800000000000,
+    accountGeneration = 1;
   let task = {
     id: "task-a",
     title: "Fictional task",
@@ -37,6 +38,8 @@ function fixture({ useHistory = false } = {}) {
     agentStatus = {};
   const pilot = installTravelPilot({
     store: {
+      accountGeneration: () => accountGeneration,
+      invalidate() {},
       sessions: () => {
         if (broken) throw Error("private source detail");
         return [task];
@@ -58,16 +61,26 @@ function fixture({ useHistory = false } = {}) {
     svgDataUrl: (s) => s,
     logger: { info: (s) => logs.push(s), warn: (s) => logs.push(s) },
     now: () => now,
-    nativeCall: async (command, id) => {
-      calls.push({ command, id });
+    nativeCall: async (command, id, operation, token) => {
+      calls.push(
+        command === "act" ? { command, id, operation, token } : { command, id },
+      );
       return read(command, id);
     },
   });
   pilot.setVoiceObserver(() => "off");
   const key = { id: "task-key", isKey: () => true };
-  const control = { id: "context-key", isKey: () => true };
+  const control = {
+    id: "context-key",
+    isKey: () => true,
+    showOk: async () => {},
+    showAlert: async () => {},
+  };
   return {
     pilot,
+    workdesk,
+    control,
+    switchAccount: () => accountGeneration++,
     liveRequest: (request) => {
       liveRequest = request;
     },
@@ -470,4 +483,98 @@ test("progress keeps INPUT on the key without carrying forward a question or act
   assert.equal(f.frame().request, undefined);
   assert.equal(f.calls.length, nativeReads);
   assert.equal(f.acknowledgements.length, 0);
+});
+
+test("an account switch clears subscriptions, cards, and in-flight control observations", async (t) => {
+  const f = fixture();
+  t.after(() => f.pilot.stop());
+  await f.mount();
+  await f.pilot.poll();
+  assert.equal(f.pair().left.operation, "native");
+  const pending = deferred();
+  f.read(() => pending.promise);
+  const old = f.pilot.poll();
+  await tick();
+  const initial = f.pilot.inspect().accountGeneration;
+  f.switchAccount();
+  f.task({ id: "task-b", title: "New workspace" });
+  const changed = f.pilot.inspect();
+  assert.notEqual(changed.accountGeneration, initial);
+  assert.deepEqual(changed.frame.sessions, []);
+  assert.equal(changed.frame.native, undefined);
+  assert.deepEqual(f.subscriptions.at(-1), []);
+  await f.pilot.poll({ localOnly: true });
+  pending.resolve({
+    ok: true,
+    threadId: "task-a",
+    windowId: "window-a",
+    kind: "approval",
+  });
+  await old;
+  assert.equal(f.frame().focus.id, "task-b");
+  assert.equal(f.frame().native, undefined);
+  assert.doesNotMatch(f.images.get("task-key"), /Fictional/);
+  assert.equal(f.pair().verified, false);
+});
+
+test("Mobile latches the approval present on press and cancels a replaced request", async (t) => {
+  for (const replaced of [false, true]) {
+    const f = fixture();
+    t.after(() => f.pilot.stop());
+    await f.mount();
+    await f.pilot.poll();
+    const event = {
+      action: f.control,
+      payload: { settings: { travelPilot: true, travelRole: "left" } },
+    };
+    await f.workdesk.onKeyDown(event);
+    f.advance(1000);
+    if (replaced) {
+      f.response({
+        ...f.frame().native,
+        choices: [{ action: "allow", token: "request-b" }],
+      });
+      await f.pilot.poll();
+    }
+    await f.workdesk.onKeyUp(event);
+    assert.deepEqual(
+      f.calls.filter((c) => c.command === "act"),
+      replaced
+        ? []
+        : [
+            {
+              command: "act",
+              id: "task-a",
+              operation: "allow",
+              token: "request-a",
+            },
+          ],
+    );
+  }
+});
+test("Mobile Voice retains the displayed proof across key down and cancels on disconnect", async (t) => {
+  const f = fixture(),
+    shots = [];
+  t.after(() => f.pilot.stop());
+  const event = {
+    action: f.control,
+    payload: { settings: { travelPilot: true, travelUtility: "voice" } },
+  };
+  let proof = { token: "start" };
+  f.pilot.setVoiceObserver(() => "off", {
+    captureToggle: () => proof,
+    performToggle: async (shown) => {
+      shots.push(shown.token);
+      return { ok: true };
+    },
+  });
+  await f.workdesk.draw(f.control, event.payload.settings);
+  await f.workdesk.onKeyDown(event);
+  proof = { token: "replacement" };
+  await f.pilot.poll();
+  await f.workdesk.onKeyUp(event);
+  await f.workdesk.onKeyDown(event);
+  await f.workdesk.onWillDisappear(event);
+  await f.workdesk.onKeyUp(event);
+  assert.deepEqual(shots, ["start"]);
 });

@@ -71,3 +71,9 @@ After Build and test succeeds on a push to main, Publish demo exports only track
 The [interactive demo](https://danielsack.github.io/streamdex/demo/) is hosted on GitHub Pages. To update it, use the normal pull-request workflow. The site has no backend, account access, microphone access, analytics, or CDN dependencies. Plugin binaries, installer packages and local state are not included in the website.
 
 Publishing the browser demo does not establish hardware compatibility or publish an installable release. Those checks remain in [VERIFICATION.md](VERIFICATION.md).
+
+## Verify a distribution
+
+CI compares checked-in JavaScript and profile sources with regenerated files before the native build. It checks the archive against the plugin tree and the embedded profiles against their sources. Native binaries can vary by toolchain. A self-consistent checksum list alone cannot identify the publisher.
+
+Only for a separately approved release, sign the exact audited ZIP offline with an independently controlled SSH signing key outside the checkout. Set `KIT` and `SIGNING_KEY` to those file paths. Run `ssh-keygen -Y sign -f "$SIGNING_KEY" -n streamdex "$KIT"` and verify the resulting detached signature as described in [Install](INSTALL.md). Distribute the signature with that exact kit and provide the verification key through a separately trusted channel. Keep signing keys out of CI.

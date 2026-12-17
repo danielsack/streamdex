@@ -118,10 +118,9 @@ export class ReasoningAction extends SingletonAction<ReasoningSettings> {
       };
       this.#state.set(context, state);
       await this.draw(actionInstance, state, snapshot.levels);
-      streamDeck.logger.warn(
-        `Ignored unsupported reasoning level ${current.selected} for ${snapshot.model ?? "current model"}`,
-      );
-      await actionInstance.showAlert();
+      streamDeck.logger.warn("Ignored unsupported reasoning selection");
+      if (actionInstance.isKey() || actionInstance.isDial())
+        await actionInstance.showAlert();
       return;
     }
     await this.apply(context, actionInstance, current.selected);
@@ -166,17 +165,15 @@ export class ReasoningAction extends SingletonAction<ReasoningSettings> {
       );
       streamDeck.logger.info(`Applied reasoning level ${level}`);
     } catch (error) {
-      streamDeck.logger.error(
-        `Failed to apply reasoning level ${level}`,
-        error,
-      );
+      streamDeck.logger.error("Could not apply reasoning selection");
       if (actionInstance.isDial()) {
         await renderFeedback(
           actionInstance,
           dialFailureFeedback(pickerFailureLabel(error)),
         );
       }
-      await actionInstance.showAlert();
+      if (actionInstance.isKey() || actionInstance.isDial())
+        await actionInstance.showAlert();
     }
   }
 

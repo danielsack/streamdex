@@ -123,3 +123,140 @@ test("Voice shares an idle timer but refreshes on toggles, active sessions and d
   await tick();
   assert.equal(reads, count);
 });
+
+test("the standalone More key keeps Voice verified without a Tasks strip or audio keys", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let now = 10000,
+    active = false,
+    reads = 0,
+    proof;
+  const commands = [];
+  const workdesk = {
+    draw() {
+      proof = voice.captureToggle(active ? "active" : "off");
+    },
+  };
+  const voice = installTravelVoice({
+    workdesk,
+    now: () => now,
+    call: async (cmd) => {
+      if (cmd === "session") {
+        commands.push(cmd);
+        active = !active;
+        return { ok: true, state: { ok: true, active } };
+      }
+      assert.equal(cmd, "read");
+      reads++;
+      return {
+        ok: true,
+        active,
+        observedAt: now,
+        controls: [],
+        targetId: active ? "fixture" : "",
+        session: {
+          enabled: true,
+          on: active,
+          token: active ? "stop" : "start",
+        },
+      };
+    },
+  });
+  t.after(() => voice.stop());
+  const event = {
+    action: { id: "more", isKey: () => true },
+    payload: { settings: { travelPilot: true, travelUtility: "voice" } },
+  };
+  await workdesk.onWillAppear(event);
+  await flush();
+  for (let i = 0; i < 5; i++) {
+    now += 1500;
+    t.mock.timers.tick(1500);
+    await flush();
+  }
+  assert.equal(reads, 2);
+  assert.equal(proof.token, "start");
+  assert.equal((await voice.performToggle(proof)).ok, true);
+  assert.equal(proof.token, "stop");
+  assert.deepEqual(commands, ["session"]);
+  await workdesk.onDidReceiveSettings({
+    ...event,
+    payload: { settings: { travelPilot: true, travelUtility: "plan" } },
+  });
+  assert.equal(voice.inspect().clients, 0);
+  await workdesk.onDidReceiveSettings(event);
+  await flush();
+  await workdesk.onWillDisappear(event);
+  const last = reads;
+  now += 1500;
+  t.mock.timers.tick(1500);
+  await flush();
+  assert.equal(reads, last);
+});
+
+test("Voice starts and stops only the verified displayed session and never retries a failed toggle", async (t) => {
+  let now = 1000,
+    active = false,
+    token = "start",
+    confirmed = true;
+  const calls = [];
+  const snapshot = () => ({
+    ok: true,
+    active,
+    targetId: active ? "session-a" : "",
+    observedAt: now,
+    controls: [],
+    session: token ? { enabled: true, on: active, token } : undefined,
+  });
+  const voice = installTravelVoice({
+    workdesk: {},
+    interval: 0,
+    now: () => now,
+    call: async (cmd, shot) => {
+      if (cmd === "read") return snapshot();
+      calls.push([cmd, shot?.token]);
+      if (cmd !== "session") return { ok: true };
+      if (confirmed) {
+        active = !active;
+        token = active ? "stop" : "start";
+      }
+      return { ok: true, state: snapshot() };
+    },
+  });
+  t.after(() => voice.stop());
+  voice.attach("strip", () => {});
+  await flush();
+  const start = voice.captureToggle("off");
+  assert.equal(voice.captureToggle("active"), undefined);
+  const pending = voice.performToggle(start);
+  assert.equal((await voice.performToggle(start)).reason, "busy");
+  assert.equal((await pending).ok, true);
+  const stop = voice.captureToggle("active");
+  token = "replacement";
+  await voice.poll();
+  assert.equal((await voice.performToggle(stop)).ok, false);
+  assert.equal(
+    (await voice.performToggle(voice.captureToggle("muted"))).ok,
+    true,
+  );
+  const old = voice.captureToggle("off");
+  now += 7000;
+  await voice.poll();
+  assert.equal((await voice.performToggle(old)).ok, false);
+  confirmed = false;
+  assert.equal(
+    (await voice.performToggle(voice.captureToggle("off"))).reason,
+    "not-confirmed",
+  );
+  token = undefined;
+  await voice.poll();
+  assert.equal(
+    (await voice.performToggle(voice.captureToggle("off"))).ok,
+    false,
+  );
+  assert.deepEqual(calls, [
+    ["session", "start"],
+    ["session", "replacement"],
+    ["session", "start"],
+    ["show", undefined],
+  ]);
+});

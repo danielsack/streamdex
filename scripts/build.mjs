@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { createHash } from "node:crypto";
 import { readVersion } from "./version.mjs";
 import {
   readdirSync,
@@ -98,6 +99,21 @@ async function buildJavaScript() {
       js: 'import {createRequire} from "node:module"; const require=createRequire(import.meta.url);',
     },
     define: {
+      __HELPER_HASHES__: JSON.stringify(
+        Object.fromEntries(
+          [
+            "codex-ui-control",
+            "travel-ui-control",
+            "voice-control",
+            "sidebar-approvals",
+          ].map((name) => [
+            name,
+            createHash("sha256")
+              .update(readFileSync(join(bin, name)))
+              .digest("hex"),
+          ]),
+        ),
+      ),
       __STREAMDECK_CODEX_BUILD__: JSON.stringify({
         schemaVersion: 1,
         pluginVersion: readVersion(root).pluginVersion,
@@ -116,6 +132,8 @@ async function buildJavaScript() {
     "@elgato/streamdeck",
     "@elgato/schemas",
     "@elgato/utils",
+    "@streamdeck/core",
+    "stream-chain",
     "ws",
     "zod",
     "lucide-static",
@@ -126,7 +144,12 @@ async function buildJavaScript() {
     names
       .map(
         (n) =>
-          n + "\n\n" + readFileSync(join("node_modules", n, "LICENSE"), "utf8"),
+          n +
+          "\n\n" +
+          readFileSync(join("node_modules", n, "LICENSE"), "utf8").replace(
+            /\r\n/g,
+            "\n",
+          ),
       )
       .join("\n\n"),
   );

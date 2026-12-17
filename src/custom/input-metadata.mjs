@@ -1,4 +1,5 @@
-import Parser from "stream-json/Parser.js";
+import { jsonParser } from "stream-json/core/parser.js";
+import { getManyValues, none } from "stream-chain/core";
 
 const stateField = (path) => {
   if (!path.length) return true;
@@ -73,7 +74,13 @@ function keep(path, stack) {
 
 // Streaming token projection: discarded text never becomes a complete string or object.
 export function createInputMetadataParser() {
-  const parser = new Parser({ packValues: false, streamValues: true });
+  // Decode incrementally and process each batch before reading more IPC bytes.
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let parser = jsonParser({
+    packValues: false,
+    streamValues: true,
+    maxDepth: 128,
+  });
   const stack = [];
   let scalar,
     root,
@@ -106,7 +113,7 @@ export function createInputMetadataParser() {
     if (parent.array) parent.index++;
     else parent.key = undefined;
   }
-  parser.on("data", (token) => {
+  function accept(token) {
     if (error) return;
     try {
       const { name, value } = token;
@@ -169,23 +176,38 @@ export function createInputMetadataParser() {
     } catch (e) {
       error = e;
     }
-  });
-  parser.on("error", (e) => {
-    error = e;
-  });
+  }
+  function consume(chunk) {
+    if (!parser) throw Error("parser-closed");
+    const tokens = parser(chunk);
+    if (tokens !== none) {
+      for (const token of getManyValues(tokens)) {
+        accept(token);
+        if (error) throw error;
+      }
+    }
+  }
   return {
     write(chunk) {
-      parser.write(chunk);
-      if (error || parser.errored) throw error || parser.errored;
+      // Bound the token batch even for a single large socket read.
+      const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      for (let i = 0; i < bytes.length; i += 16384) {
+        const part = decoder.decode(bytes.subarray(i, i + 16384), {
+          stream: true,
+        });
+        if (part) consume(part);
+      }
     },
     finish() {
-      parser.end();
-      if (error || parser.errored) throw error || parser.errored;
+      const tail = decoder.decode();
+      if (tail) consume(tail);
+      consume(none);
+      parser = undefined;
       if (!complete || stack.length) throw Error("incomplete-frame");
       return root;
     },
     destroy() {
-      parser.destroy();
+      parser = undefined;
     },
     retainedBytes: () => retained,
     route() {

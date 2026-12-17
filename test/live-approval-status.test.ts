@@ -1,10 +1,39 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   CodexStore,
   LIVE_COMPOSER_CACHE_MS,
   applyFocusedLiveInput,
 } from "../src/lib/codex-store.js";
 import type { AgentSnapshot } from "../src/types.js";
+
+// Composer observations need an eligible thread. Never use a developer's Codex state.
+function testStore(options: ConstructorParameters<typeof CodexStore>[0]) {
+  const codexHome = mkdtempSync(join(tmpdir(), "streamdex-composer-"));
+  const databasePath = join(codexHome, "state.sqlite");
+  const db = new DatabaseSync(databasePath);
+  db.exec(`CREATE TABLE threads (
+    id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT,
+    preview TEXT, recency_at_ms INTEGER, reasoning_effort TEXT, model TEXT,
+    archived INTEGER
+  );
+  CREATE TABLE thread_spawn_edges (child_thread_id TEXT, status TEXT);`);
+  const add = db.prepare(
+    "INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 0)",
+  );
+  for (const id of ["focused", "a", "b"])
+    add.run(id, join(codexHome, "empty.jsonl"), codexHome, id, id, Date.now());
+  db.close();
+  const store = new CodexStore({ ...options, codexHome, databasePath });
+  onTestFinished(() => {
+    store.close();
+    rmSync(codexHome, { recursive: true, force: true });
+  });
+  return store;
+}
 
 function snapshot(id: string, status: AgentSnapshot["status"]): AgentSnapshot {
   return {
@@ -31,7 +60,7 @@ describe("focused native approval status", () => {
       conversationId: "focused",
       rendererWindowId: "renderer-focused",
     }));
-    const store = new CodexStore({
+    const store = testStore({
       activeThreadId: () => "focused",
       liveComposerReader: reader,
     });
@@ -64,7 +93,7 @@ describe("focused native approval status", () => {
         reasonCode: "TARGET_MISMATCH",
       });
     });
-    const store = new CodexStore({
+    const store = testStore({
       activeThreadId: () => "focused",
       liveComposerReader: reader,
     });
@@ -90,7 +119,7 @@ describe("focused native approval status", () => {
     const reader = vi.fn(async () => {
       throw Object.assign(new Error("gone"), { reasonCode: "NO_FOCUS" });
     });
-    const store = new CodexStore({
+    const store = testStore({
       activeThreadId: () => "focused",
       liveComposerReader: reader,
     });
@@ -113,7 +142,7 @@ describe("focused native approval status", () => {
         reasonCode: "TARGET_MISMATCH",
       });
     });
-    const store = new CodexStore({
+    const store = testStore({
       activeThreadId: () => focused,
       liveComposerReader: reader,
     });
@@ -134,7 +163,7 @@ describe("focused native approval status", () => {
     let now = 10_000;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     const activeThreadId = vi.fn(() => "focused");
-    const store = new CodexStore({
+    const store = testStore({
       activeThreadId,
       liveComposerReader: async () => ({
         pendingInput: false,
@@ -163,7 +192,7 @@ describe("focused native approval status", () => {
       conversationId: "focused",
       rendererWindowId: "renderer-focused",
     };
-    const store = new CodexStore({
+    const store = testStore({
       activeThreadId: () => "focused",
       liveComposerReader: async () => {
         calls += 1;

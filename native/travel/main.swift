@@ -105,14 +105,7 @@ do {
         // New app versions may emit host activity without renderer identity.
         // A deep-link dispatch is useful navigation, but is never read/control proof.
         if globallyCurrentWitness(in: desktopLogFiles(), scoped: true) == nil {
-            let result = dispatchTaskLink(threadId: threadId, open: { url, complete in
-                guard let applicationURL = app.bundleURL else { complete(false); return }
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.activates = true
-                NSWorkspace.shared.open([url], withApplicationAt: applicationURL, configuration: configuration) { openedApp, error in
-                    complete(openedApp != nil && error == nil)
-                }
-            })
+            let result = openTaskInCodex(threadId: threadId, app: app)
             output(["ok":false,"dispatched":result == .accepted,"appRunning":true,"threadId":threadId,
                     "reason":result == .accepted ? "focus-unavailable" : result.rawValue])
         }
@@ -131,8 +124,7 @@ do {
         let snapshots = windows.prefix(4).map { captureAXSnapshot($0, maximumDepth: maximumCodexWindowTraversalDepth) }
         let states = snapshots.map { voiceState($0) }
         let voice = states.contains("muted") ? "muted" : states.contains("active") ? "active" : states.contains("off") ? "off" : "unknown"
-        var response:[String:Any] = ["ok":true,"appRunning":true,"voice":voice]
-        if args[1] == "inspect" { response["voiceControls"] = snapshots.flatMap { snapshot in snapshot.elements.filter { isButton($0,window:snapshot.elements.first?.elementFrame) && ["voice","microphone","call"].contains(where:label($0).lowercased().contains) }.map { label($0) } } }
+        let response:[String:Any] = ["ok":true,"appRunning":true,"voice":voice]
         output(response)
     }
     let target = try captureCurrentCodex(app, appElement:appElement, threadId:threadId)
@@ -169,5 +161,5 @@ do {
     try postflightTargetTransaction(&tx,app:app,appElement:appElement)
     output(["ok":true,"action":choice.name,"threadId":threadId])
 } catch {
-    output(["ok":false,"ui":globals,"appRunning":appRunning,"reason":!appRunning ? "offline" : captured ? "control-failed" : "no-focus","message":String(describing:error)],code:1)
+    output(["ok":false,"ui":globals,"appRunning":appRunning,"reason":!appRunning ? "offline" : captured ? "control-failed" : "no-focus"],code:1)
 }

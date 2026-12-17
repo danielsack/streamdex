@@ -25,7 +25,7 @@ Each card shows a task title, project, and status. Running tasks have a moving b
 
 *Animation plays once. [Static task-state guide](docs/assets/readme-status-still.png).*
 
-The controls follow the selected task. Open its conversation or output, dictate a reply, or hold a control to approve the current request or start a plan. Dictation creates a draft that you review and send in Codex.
+The controls follow the selected task. Open its conversation or output, or dictate a reply. On the Plus, tap Review request or Review plan to decide in Codex. On Mobile, hold the labeled key to act on a verified request. Dictation creates a draft that you review and send in Codex.
 
 Voice has separate microphone and speaker buttons: green when enabled, red when muted. When Voice ends, those controls switch back to Quick chat and New task.
 

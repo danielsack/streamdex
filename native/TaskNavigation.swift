@@ -97,3 +97,16 @@ func dispatchTaskLink(
     guard let accepted = response() else { return .timedOut }
     return accepted ? .accepted : .rejected
 }
+
+// Never hand a conversation identifier to the system's default URL handler.
+func openTaskInCodex(threadId: String, app: NSRunningApplication) -> TaskLinkDispatchResult {
+    guard app.bundleIdentifier == "com.openai.codex", !app.isTerminated,
+          let location = app.bundleURL else { return .rejected }
+    return dispatchTaskLink(threadId: threadId) { url, complete in
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.open([url], withApplicationAt: location, configuration: config) { opened, error in
+            complete(error == nil && opened?.processIdentifier == app.processIdentifier)
+        }
+    }
+}

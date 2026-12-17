@@ -17,11 +17,13 @@
 - Fresh download and normal macOS/Stream Deck approval flow without security bypasses.
 - Plus alone and Mobile alone: both pages, all cards, current task targeting, restart and reconnect.
 - Voice starts/ends; mic and speaker toggle independently; app-side changes synchronize; locked screen and ambiguous session fail closed.
-- Dictation release, request-specific hold-to-approve/start, request changed mid-gesture, and pending questions while work continues.
+- Dictation release, review in Codex on Plus, request-specific hold on Mobile, request changed mid-gesture, and pending questions while work continues.
 - Read acknowledgements survive restart and do not hide a newer response.
 - Reasoning preview/apply preserves the model and refuses a changed task/model or expired preview.
 - Zero, one, two, and offline light presets; system volume and mute.
 - Denied permissions, unsupported Codex version, same-version reinstall, upgrade, interrupted install, and rollback, preserving unrelated setup.
+- Account change and sign-out clear old cards. Voice ignores rapid repeats and blocked or uncertain sessions.
+- Verify the signed kit before opening it, and check all four helper files after plugin startup.
 - A nontechnical person completes the installation walkthrough.
 
 Record publicly shareable app versions, pass/fail, date, and a redacted description for each check. The development build identifier is retained only in private local evidence until its release channel is established; no Codex version is claimed as hardware-validated here. Do not publish real task content as proof. Only after these checks, artifact review, and owner approval may publication proceed.

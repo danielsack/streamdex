@@ -36,11 +36,8 @@ func workdeskShortcut(_ command: String, fallback: String? = nil, targetPID: pid
 }
 
 func workdeskGlobal(_ command: String, app: NSRunningApplication) throws {
-    if command == "voice" {
-        // This is the app's OS-global realtime session toggle, not dictation.
-        try workdeskShortcut("realtimeVoice")
-        return
-    }
+    // Session start/end requires a verified, directional control in voice-control.
+    guard command != "voice" else { throw ControlError.failed("Use the Voice session helper.") }
     app.activate(options: [])
     AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     guard waitUntil(timeout: 2, operation: { boolAttribute(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString) == true ? true : nil }) != nil else {

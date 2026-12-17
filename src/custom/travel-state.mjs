@@ -1,17 +1,30 @@
+import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   readFileSync,
   writeFileSync,
   mkdirSync,
   renameSync,
   statSync,
+  unlinkSync,
+  lstatSync,
   realpathSync,
 } from "node:fs";
 import { dirname, basename, resolve } from "node:path";
 
 export function createReadLedger(path, logger = { warn() {} }) {
-  let seen = {};
+  const seen = Object.create(null);
   if (path) {
     try {
+      const file = lstatSync(path);
+      if (
+        !file.isFile() ||
+        file.nlink !== 1 ||
+        file.uid !== process.getuid() ||
+        file.mode & 0o022 ||
+        file.size > 8388608
+      )
+        throw Error("Unsafe state file");
       const d = JSON.parse(readFileSync(path, "utf8"));
       if (d.version === 1 && d.seen && typeof d.seen === "object")
         for (const [id, at] of Object.entries(d.seen))
@@ -19,17 +32,34 @@ export function createReadLedger(path, logger = { warn() {} }) {
             seen[id] = at;
     } catch (e) {
       if (e.code !== "ENOENT")
-        logger.warn("Travel read-state file could not be loaded: " + e.message);
+        logger.warn("Read-state file could not be loaded");
     }
   }
   function save() {
     if (!path) return;
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = path + ".tmp";
+    const dir = dirname(path);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const parent = lstatSync(dir);
+    if (
+      !parent.isDirectory() ||
+      parent.uid !== process.getuid() ||
+      parent.mode & 0o022
+    )
+      throw Error("Unsafe state directory");
+    if (parent.mode & 0o077) chmodSync(dir, 0o700);
+    const tmp = path + "." + randomUUID() + ".tmp";
     writeFileSync(tmp, JSON.stringify({ version: 1, seen }, null, 2) + "\n", {
       mode: 0o600,
+      flag: "wx",
     });
-    renameSync(tmp, path);
+    try {
+      renameSync(tmp, path);
+    } catch (error) {
+      try {
+        unlinkSync(tmp);
+      } catch {}
+      throw error;
+    }
   }
   return {
     restore(store) {

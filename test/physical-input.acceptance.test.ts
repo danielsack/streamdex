@@ -10,9 +10,7 @@ function source(path: string): string {
   return readFileSync(path, "utf8");
 }
 
-const native = resolve(
-  ".build/test-bin/codex-ui-control",
-);
+const native = resolve(".build/test-bin/codex-ui-control");
 
 function nativeFixture(action: string, scenario: string): number | null {
   return spawnSync(native, [action, scenario], { encoding: "utf8" }).status;
@@ -119,10 +117,16 @@ describe("physical input acceptance", () => {
   });
 
   it("advertises the deliberate context touch controls", () => {
-    const manifest = JSON.parse(source("io.streamdex.plugin.sdPlugin/manifest.json"));
-    const action = manifest.Actions.find((a: { UUID: string }) => a.UUID.endsWith(".workdesk"));
+    const manifest = JSON.parse(
+      source("io.streamdex.plugin.sdPlugin/manifest.json"),
+    );
+    const action = manifest.Actions.find((a: { UUID: string }) =>
+      a.UUID.endsWith(".workdesk"),
+    );
     expect(action.Encoder.TriggerDescription.Touch).toContain("labelled");
-    expect(action.Encoder.TriggerDescription.LongTouch).toContain("Hold");
+    expect(action.Encoder.TriggerDescription.LongTouch).toContain(
+      "in Codex for review",
+    );
   });
 
   it("dispatches four typed workspace shortcuts with a compiled visible transition", () => {

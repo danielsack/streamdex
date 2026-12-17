@@ -175,7 +175,7 @@ export function controlSvg(pair, side, holding = false, notice = "") {
     (cmd.action === "interrupt" ? "STOP" : cmd.label.replace(/^HOLD /, ""));
   const ts = lines(label, 24);
   let s = begin(pair.threadId ? "#90959F" : "#454950");
-  s += `<title>${esc(pair.detail)}</title>` + txt(header, 72, 29, 18, W);
+  s += `<title>${esc(cmd.label)}</title>` + txt(header, 72, 29, 18, W);
   s += ts
     .map((v, i) => txt(v, 72, ts.length === 1 ? 84 : 65 + i * 28, 24, color))
     .join("");

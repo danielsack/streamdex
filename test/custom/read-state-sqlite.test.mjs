@@ -167,7 +167,14 @@ test("a locked, corrupt, unsupported, or incomplete database never revives stale
   assert.equal(createCodexReadResolver(f.json)(task).status, "unread");
   f.db.close();
   writeFileSync(f.path, "invalid sqlite");
-  assert.equal(createCodexReadResolver(f.json)(task).status, "unread");
+  const unavailable = createCodexReadResolver(f.json);
+  assert.equal(unavailable(task).status, "unread");
+  unlinkSync(f.path);
+  assert.equal(
+    unavailable.currentOwner(),
+    undefined,
+    "a failed migration cannot restore abandoned JSON",
+  );
 });
 
 test("oversized selected values are rejected; unrelated history values are never parsed", (t) => {

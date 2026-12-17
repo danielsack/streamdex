@@ -616,30 +616,8 @@ func verifyTarget(
         requestedThreadId: expected.conversationId,
         requestedRendererWindowId: expected.rendererWindowId
     ) != nil else {
-        let elements = composerElements ?? []
-        let query = NeutralAXQuery(nodes: neutralNodes(from: elements))
-        let areas = elements.indices.filter { elements[$0].role == (kAXTextAreaRole as String) }.prefix(8).map { index in
-            let info = elements[index]
-            let size = info.elementFrame.map { "\(Int($0.width))x\(Int($0.height))" } ?? "unframed"
-            return "depth=\(info.depth),size=\(size),enabled=\(info.enabled),hidden=\(info.hidden),visible=\(query.ownerIsVisible(index))"
-        }.joined(separator: "; ")
-        let controls = elements.filter {
-            !$0.hidden
-                && (!$0.title.isEmpty || !$0.description.isEmpty || !$0.value.isEmpty)
-        }.filter {
-            $0.role == (kAXPopUpButtonRole as String)
-                || $0.role == (kAXButtonRole as String)
-                || $0.role == (kAXGroupRole as String)
-        }.prefix(24).map { info in
-            let text = [info.title, info.description, info.value]
-                .filter { !$0.isEmpty }
-                .joined(separator: "|")
-                .prefix(80)
-            let size = info.elementFrame.map { "\(Int($0.width))x\(Int($0.height))" } ?? "unframed"
-            return "\(info.role):\(text)@d\(info.depth),\(size)"
-        }.joined(separator: "; ")
-        let roles = Dictionary(grouping: elements, by: \.role).map { "\($0.key)=\($0.value.count)" }.sorted().joined(separator: ",")
-        throw ControlError.failed("The exact focused target could not be proved. Composer candidates=\(neutral.composerCount), captured depth=\(elements.map(\.depth).max() ?? 0), roles=[\(roles)], text areas=[\(areas)], controls=[\(controls)].", "TARGET_MISMATCH")
+        // A failure can reach SDK diagnostics. Never include captured control text.
+        throw ControlError.failed("Could not verify the focused task. Composer count \(neutral.composerCount).", "TARGET_MISMATCH")
     }
     return window
 }
@@ -668,8 +646,7 @@ func focusCodex(_ app: NSRunningApplication, appElement: AXUIElement, threadId: 
         focusedWindowAvailable: { (try? uniqueFocusedCodexWindow(appElement)) != nil },
         captureCursor: desktopLogCursor,
         openTarget: {
-            guard let url = URL(string: "codex://threads/\(threadId)") else { return false }
-            return NSWorkspace.shared.open(url)
+            openTaskInCodex(threadId: threadId, app: app) == .accepted
         },
         observe: { freshWitness(threadId: threadId, after: $0) },
         confirm: { witness in

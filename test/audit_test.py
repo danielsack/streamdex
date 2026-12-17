@@ -85,6 +85,47 @@ class ReleaseAuditTests(unittest.TestCase):
         self.pack()
         self.assertRule('unsafe-archive-entry')
 
+    def test_root_state_in_nested_archive_and_member_limits(self):
+        for name in ['read.json', 'logs/example.txt', 'travel-state/cache.txt']:
+            with zipfile.ZipFile(self.root / 'nested.zip', 'w') as archive:
+                archive.writestr(name, '{}')
+            if 'nested.zip' not in self.files:
+                self.files.append('nested.zip')
+            self.pack()
+            self.assertRule('forbidden-content', '--source-only')
+        script = self.root / 'scripts/audit.py'
+        script.write_text(script.read_text().replace('MAX_EXPANDED = 128 * 1024 * 1024','MAX_EXPANDED = 3'))
+        with zipfile.ZipFile(self.root / 'nested.zip', 'w') as archive:
+            archive.writestr('one.txt','ab')
+            archive.writestr('two.txt','cd')
+        self.assertRule('archive-byte-budget', '--source-only')
+
+    def test_plugin_compared_against_allowlisted_files(self):
+        name = 'io.streamdex.plugin.sdPlugin/manifest.json'
+        (self.root / name).parent.mkdir()
+        (self.root / name).write_text('{}')
+        bundle = 'io.streamdex.plugin.streamDeckPlugin'
+        with zipfile.ZipFile(self.root / bundle, 'w') as archive:
+            entry = zipfile.ZipInfo(name)
+            entry.external_attr = 0o644 << 16
+            archive.writestr(entry, '{"old":true}')
+            archive.writestr('extra', '')
+        self.files.extend([name, bundle])
+        self.pack()
+        rules = {item['rule'] for item in self.audit('--source-only')['findings']}
+        self.assertTrue({'plugin-content-mismatch', 'plugin-file-set-mismatch','incomplete-payload'} <= rules)
+
+    def test_identity_privacy(self):
+        import runpy
+        check = runpy.run_path(str(AUDITOR.with_name('check-identities.py')))['check']
+        safe = '123+fiction@users.noreply.github.com'
+        other = 'example@example.org'
+        self.assertTrue(check(safe,'noreply@github.com','Co-authored-by: Example <'+safe+'>'))
+        self.assertFalse(check(other,safe,''))
+        self.assertFalse(check(safe,other,''))
+        self.assertFalse(check(safe,safe,'Co-authored-by: Example <'+other+'>'))
+        self.assertFalse(check(safe,safe,'Signed-off-by: Example <'+other+'>'))
+
     def test_rejects_live_state_and_bound_device(self):
         (self.root / 'read.json').write_text('{}')
         (self.root / 'profile.json').write_text(json.dumps({'Device': {'UUID': 'fictional-device'}}))

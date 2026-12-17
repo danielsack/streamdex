@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 const text = (value) =>
-  typeof value === "string" && value.length > 0 && value.length <= 256;
+  typeof value === "string" &&
+  value.trim().length > 0 &&
+  value.length <= 256 &&
+  !value.includes("\0");
 const hash = (parts) =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 // Renderer ownership and read-state identity use different app-defined hashes.
@@ -27,6 +30,8 @@ export function projectAccountState(state) {
   return {
     owner,
     atoms,
+    userId: account.userId,
+    accountId: account.accountId,
     readIdentity: hash(["chatgpt", account.accountId, account.userId]),
   };
 }
