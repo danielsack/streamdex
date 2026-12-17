@@ -106,6 +106,34 @@ test("cold replay yields to input callbacks and never publishes a question answe
   assert.equal(reader(task), undefined);
 });
 
+test("concurrent chat histories share a read budget and do not delay a later append", async (t) => {
+  const first = fixture(t, question("first") + padding.repeat(9));
+  const second = fixture(
+    t,
+    question("second") + padding.repeat(9) + answer("second"),
+  );
+  second.task.id = "second-task";
+  const waits = [];
+  let time = 0;
+  const reader = createRequestReader({
+    now: () => time,
+    yieldWork: async (ms) => {
+      waits.push(ms);
+    },
+  });
+  assert.equal(reader(first.task), undefined);
+  assert.equal(reader(second.task), undefined);
+  await reader.idle();
+  // Both two-chunk histories requested work at the same simulated instant.
+  assert.deepEqual(waits, [0, 2, 4, 6]);
+  assert.equal(reader(first.task).id, "first");
+  assert.equal(reader(second.task), undefined);
+  time += 1000;
+  appendFileSync(first.path, answer("first"));
+  assert.equal(await read(reader, first.task), undefined);
+  assert.equal(waits.at(-1), 0);
+});
+
 test("cached questions clear during appended-answer replay and unrelated replies do not clear them", async (t) => {
   const { task, path } = fixture(t, question());
   const reader = createRequestReader();

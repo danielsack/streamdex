@@ -296,6 +296,26 @@ export function installTravelVoice({
   async function poll() {
     if (!stopped && (visible.size || clients.size)) await controller.poll();
   }
+  // One timer serves both devices. Only a recent, verified idle session can
+  // skip a check. Explicit refreshes and key preflight always use poll directly.
+  let toggledAt = -Infinity;
+  function refreshVoice() {
+    void poll().catch((e) => logger?.warn("Travel Voice poll: " + String(e)));
+  }
+  function backgroundRefresh() {
+    const state = controller.view(),
+      elapsed = now() - state.observedAt,
+      sinceToggle = now() - toggledAt;
+    if (
+      state.ok &&
+      state.active === false &&
+      elapsed >= 0 &&
+      elapsed < 4000 &&
+      sinceToggle >= 4500
+    )
+      return;
+    refreshVoice();
+  }
   travelPilot?.setVoiceObserver?.(() => {
     const s = controller.view();
     if (!(visible.size || clients.size) || !s.ok) return undefined;
@@ -353,19 +373,16 @@ export function installTravelVoice({
     notices.delete(e.action.id);
     return oldDisappear?.call(this, e);
   };
-  const timer = interval
-    ? setInterval(
-        () =>
-          void poll().catch((e) =>
-            logger?.warn("Travel Voice poll: " + String(e)),
-          ),
-        interval,
-      )
-    : undefined;
+  const timer = interval ? setInterval(backgroundRefresh, interval) : undefined;
   timer?.unref?.();
   return {
     poll,
     controller,
+    afterToggle() {
+      // The session can appear a moment after Codex accepts the command.
+      toggledAt = now();
+      refreshVoice();
+    },
     captureAction,
     performAction,
     attach(id, onChange) {

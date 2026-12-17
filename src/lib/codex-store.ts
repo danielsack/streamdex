@@ -374,6 +374,9 @@ export class CodexStore {
 
     const database = this.#open();
     const cutoff = now - maxAgeMs;
+    // An archive-only index can make this synchronous query sort every
+    // matching row. Hint that many rows are visible so SQLite can walk a
+    // recency index and stop at 12, even when the schema varies by version.
     const rows = database
       .prepare(
         `SELECT
@@ -381,7 +384,7 @@ export class CodexStore {
            t.reasoning_effort, t.model, e.status AS spawn_status
          FROM threads t
          LEFT JOIN thread_spawn_edges e ON e.child_thread_id = t.id
-         WHERE t.archived = 0
+         WHERE likely(t.archived = 0)
            ${this.#threadColumns.has("thread_source") ? "AND (t.thread_source IS NULL OR t.thread_source <> 'guardian_review')" : ""}
            ${this.#threadColumns.has("source") ? `AND COALESCE(t.source, '') NOT LIKE '%"subagent"%'` : ""}
            AND (t.preview <> '' ${this.#hasTaskName ? "OR COALESCE(t.name, '') <> ''" : ""})

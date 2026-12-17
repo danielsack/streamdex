@@ -19718,7 +19718,7 @@ var CodexStore = class {
            t.reasoning_effort, t.model, e.status AS spawn_status
          FROM threads t
          LEFT JOIN thread_spawn_edges e ON e.child_thread_id = t.id
-         WHERE t.archived = 0
+         WHERE likely(t.archived = 0)
            ${this.#threadColumns.has("thread_source") ? "AND (t.thread_source IS NULL OR t.thread_source <> 'guardian_review')" : ""}
            ${this.#threadColumns.has("source") ? `AND COALESCE(t.source, '') NOT LIKE '%"subagent"%'` : ""}
            AND (t.preview <> '' ${this.#hasTaskName ? "OR COALESCE(t.name, '') <> ''" : ""})
@@ -21227,6 +21227,7 @@ import { homedir as homedir4 } from "node:os";
 import { join as join6, resolve as resolve4 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var interval = 2400;
+var idleInterval = 7500;
 var lifetime = 5e3;
 var hash2 = (title) => createHash2("sha256").update(title).digest("hex");
 var eligible = (task) => task && ["running", "thinking", "idle", "stale"].includes(task.status) && typeof task.title === "string" && task.title.length > 0 && Buffer.byteLength(task.title) <= 512;
@@ -21251,23 +21252,33 @@ function probe(signal) {
 function createSidebarObserver(home, { now = Date.now, onChange, read = probe, databasePath } = {}) {
   if (read === probe && (process.platform !== "darwin" || !home || resolve4(home) !== join6(homedir4(), ".codex") || !databasePath || resolve4(databasePath) !== join6(homedir4(), ".codex", "state_5.sqlite")))
     return;
-  let next = 0, sampled = 0, flight, stopped = false;
+  let next = 0, idleUntil = 0, sampled = 0, flight, stopped = false;
   let selected = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map();
+  function differs(previous, rows) {
+    return previous.size !== rows.size || [...rows].some(([id, name]) => previous.get(id) !== name);
+  }
   function replace(rows) {
-    const changed = pending.size !== rows.size || [...rows].some(([id, name]) => pending.get(id) !== name);
+    const changed = differs(pending, rows);
     pending = rows;
     if (changed && !stopped) onChange?.();
   }
   function pause() {
     flight?.abort();
+    idleUntil = 0;
     next = Math.max(next, now() + 700);
   }
   return {
     update(tasks, allowRead = true) {
       if (stopped) return;
       const candidates = /* @__PURE__ */ new Map();
-      for (const task of tasks.slice(0, 9))
-        if (eligible(task)) candidates.set(task.id, hash2(task.title));
+      let idle = true;
+      for (const task of tasks.slice(0, 9)) {
+        if (!eligible(task)) continue;
+        candidates.set(task.id, hash2(task.title));
+        if (task.status === "running" || task.status === "thinking")
+          idle = false;
+      }
+      if (!idle || differs(selected, candidates)) idleUntil = 0;
       selected = candidates;
       const time3 = now();
       if (pending.size)
@@ -21284,7 +21295,9 @@ function createSidebarObserver(home, { now = Date.now, onChange, read = probe, d
         return;
       }
       if (!allowRead || flight || time3 < next && next - time3 <= 1e4) return;
+      if (time3 < idleUntil && idleUntil - time3 <= idleInterval) return;
       next = time3 + interval;
+      idleUntil = idle ? time3 + idleInterval : 0;
       const control = new AbortController();
       flight = control;
       void (async () => {
@@ -21300,10 +21313,12 @@ function createSidebarObserver(home, { now = Date.now, onChange, read = probe, d
             if (candidates.get(row.id) === row.nameHash && selected.get(row.id) === row.nameHash)
               accepted.set(row.id, row.nameHash);
           }
+          if (accepted.size) idleUntil = 0;
           sampled = time3;
           replace(accepted);
         } catch {
           if (!control.signal.aborted && !stopped) {
+            idleUntil = 0;
             next = now() + 1e4;
             replace(/* @__PURE__ */ new Map());
           }
@@ -21970,7 +21985,10 @@ function createLiveInputObserver(codexHome, options = {}) {
 init_define_STREAMDECK_CODEX_BUILD();
 import { statSync as statSync6 } from "node:fs";
 import { open, stat as statAsync } from "node:fs/promises";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import {
+  setImmediate as yieldToEventLoop,
+  setTimeout as sleep
+} from "node:timers/promises";
 var decode = (value) => {
   if (typeof value !== "string") return value;
   try {
@@ -22084,10 +22102,20 @@ function createRequestTracker() {
   }
   return { consume, read };
 }
-function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
+function createRequestReader({
+  now = () => performance.now(),
+  yieldWork = (ms) => ms ? sleep(ms) : yieldToEventLoop()
+} = {}) {
   const cache = /* @__PURE__ */ new Map(), jobs = /* @__PURE__ */ new Set(), CHUNK = 256 * 1024, MAX_LINE = 8 * 1024 * 1024;
   const sameFile2 = (a, b) => a.ino === b.ino && a.dev === b.dev;
   const sameVersion = (a, b) => sameFile2(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+  let nextRead = 0;
+  function waitForRead() {
+    const time3 = now();
+    const start = Math.max(time3, nextRead);
+    nextRead = start + 2;
+    return yieldWork(Math.ceil(start - time3));
+  }
   function consume(entry, chunk) {
     let start = 0;
     do {
@@ -22123,7 +22151,7 @@ function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
     let file2;
     const current = () => cache.get(key) === entry;
     try {
-      await yieldWork();
+      await waitForRead();
       if (!current()) return;
       file2 = await open(entry.path, "r");
       if (!sameVersion(version2, await file2.stat())) {
@@ -22143,7 +22171,7 @@ function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
         if (!current()) return;
         consume(entry, chunk.subarray(0, bytesRead));
         entry.offset += bytesRead;
-        await yieldWork();
+        if (entry.offset < version2.size) await waitForRead();
       }
       entry.mtimeMs = version2.mtimeMs;
       const latest = await statAsync(entry.path);
@@ -22201,7 +22229,10 @@ function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
       return void 0;
     }
   }
-  requestFor.clear = () => cache.clear();
+  requestFor.clear = () => {
+    cache.clear();
+    nextRead = 0;
+  };
   requestFor.idle = async () => {
     while (jobs.size) await Promise.all([...jobs]);
   };
@@ -23796,6 +23827,16 @@ function installTravelVoice({
   async function poll() {
     if (!stopped && (visible.size || clients.size)) await controller.poll();
   }
+  let toggledAt = -Infinity;
+  function refreshVoice() {
+    void poll().catch((e) => logger2?.warn("Travel Voice poll: " + String(e)));
+  }
+  function backgroundRefresh() {
+    const state = controller.view(), elapsed = now() - state.observedAt, sinceToggle = now() - toggledAt;
+    if (state.ok && state.active === false && elapsed >= 0 && elapsed < 4e3 && sinceToggle >= 4500)
+      return;
+    refreshVoice();
+  }
   travelPilot2?.setVoiceObserver?.(() => {
     const s = controller.view();
     if (!(visible.size || clients.size) || !s.ok) return void 0;
@@ -23851,16 +23892,15 @@ function installTravelVoice({
     notices.delete(e.action.id);
     return oldDisappear?.call(this, e);
   };
-  const timer = interval2 ? setInterval(
-    () => void poll().catch(
-      (e) => logger2?.warn("Travel Voice poll: " + String(e))
-    ),
-    interval2
-  ) : void 0;
+  const timer = interval2 ? setInterval(backgroundRefresh, interval2) : void 0;
   timer?.unref?.();
   return {
     poll,
     controller,
+    afterToggle() {
+      toggledAt = now();
+      refreshVoice();
+    },
     captureAction,
     performAction,
     attach(id, onChange) {
@@ -24488,7 +24528,7 @@ function installPlusV2(deps) {
         );
     }
   });
-  async function poll() {
+  async function poll({ background = false } = {}) {
     if (stopped || !visible.size) return;
     if (Date.now() - ioAt > 4e3) {
       ioAt = Date.now();
@@ -24496,7 +24536,7 @@ function installPlusV2(deps) {
     }
     if (polling) return polling;
     polling = (async () => {
-      await Promise.all([travelPilot2.poll(), travelVoice2?.poll()]);
+      if (!background) await travelPilot2.poll();
       if (!lightCount) {
         const preview = deps.reasoning.view();
         values[2] = preview ? "Preview \xB7 " + preview.level : "Reasoning \xB7 " + (store.reasoningSnapshot().current ?? "Unavailable");
@@ -24709,7 +24749,7 @@ function installPlusV2(deps) {
     }
     return oldDisappear?.call(this, e);
   };
-  const timer = setInterval(() => void poll(), 1500);
+  const timer = setInterval(() => void poll({ background: true }), 1500);
   timer.unref?.();
   const animation = setInterval(() => {
     phase = (phase + 1) % 4;
@@ -24800,7 +24840,10 @@ var common = {
   openThread,
   openNewChat,
   executeCommand,
-  runWorkdeskGlobal,
+  async runWorkdeskGlobal(command2) {
+    await runWorkdeskGlobal(command2);
+    if (command2 === "voice") travelVoice.afterToggle();
+  },
   startDictation,
   endDictation,
   commands: COMMANDS,
@@ -24837,8 +24880,7 @@ var refresh = createRefreshCoordinator(
     await codexStore.refreshLiveComposer();
     await Promise.all([
       agentStatus.refreshAll(),
-      travelPilot.poll(),
-      travelVoice.poll()
+      travelPilot.poll({ localOnly: true })
     ]);
   },
   1500,

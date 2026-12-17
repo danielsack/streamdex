@@ -130,3 +130,37 @@ test("expiry, invalid scans, and failures fail closed and back off", async (t) =
   await h.refresh();
   assert.equal(h.calls(), 4);
 });
+
+test("empty idle scans slow down, but visible approvals stay fresh and clear promptly", async (t) => {
+  let rows = [];
+  const h = harness(t, () => rows);
+  const idle = [{ ...task, status: "idle" }];
+  await h.refresh(idle);
+  h.advance(6000);
+  await h.refresh(idle);
+  assert.equal(h.calls(), 1);
+  rows = [row];
+  h.advance(1500);
+  assert.equal((await h.refresh(idle)).kind, "approval");
+  h.advance(3000);
+  await h.refresh(idle);
+  h.advance(3000);
+  assert.equal(h.observer.requestFor(task).kind, "approval");
+  rows = [];
+  assert.equal(await h.refresh(idle), undefined);
+});
+
+test("a new target or activity wakes idle scans without bypassing the normal interval", async (t) => {
+  const h = harness(t, () => []);
+  const stale = { ...task, status: "stale" };
+  await h.refresh([stale]);
+  h.advance(1000);
+  await h.refresh([{ ...stale, id: other }]);
+  assert.equal(h.calls(), 1);
+  h.advance(1500);
+  await h.refresh([{ ...stale, id: other }]);
+  assert.equal(h.calls(), 2);
+  h.advance(2500);
+  await h.refresh([{ ...stale, id: other, status: "thinking" }]);
+  assert.equal(h.calls(), 3);
+});

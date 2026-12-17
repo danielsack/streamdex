@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const interval = 2400;
+const idleInterval = 7500;
 const lifetime = 5000;
 const hash = (title) => createHash("sha256").update(title).digest("hex");
 const eligible = (task) =>
@@ -49,28 +50,42 @@ export function createSidebarObserver(
   )
     return;
   let next = 0,
+    idleUntil = 0,
     sampled = 0,
     flight,
     stopped = false;
   let selected = new Map(),
     pending = new Map();
+  function differs(previous, rows) {
+    return (
+      previous.size !== rows.size ||
+      [...rows].some(([id, name]) => previous.get(id) !== name)
+    );
+  }
   function replace(rows) {
-    const changed =
-      pending.size !== rows.size ||
-      [...rows].some(([id, name]) => pending.get(id) !== name);
+    const changed = differs(pending, rows);
     pending = rows;
     if (changed && !stopped) onChange?.();
   }
   function pause() {
     flight?.abort();
+    idleUntil = 0;
     next = Math.max(next, now() + 700);
   }
   return {
     update(tasks, allowRead = true) {
       if (stopped) return;
       const candidates = new Map();
-      for (const task of tasks.slice(0, 9))
-        if (eligible(task)) candidates.set(task.id, hash(task.title));
+      let idle = true;
+      for (const task of tasks.slice(0, 9)) {
+        if (!eligible(task)) continue;
+        candidates.set(task.id, hash(task.title));
+        if (task.status === "running" || task.status === "thinking")
+          idle = false;
+      }
+      // A new candidate or active task cancels only the extra idle wait,
+      // including while the previous scan is in flight.
+      if (!idle || differs(selected, candidates)) idleUntil = 0;
       selected = candidates;
       const time = now();
       if (pending.size)
@@ -90,7 +105,9 @@ export function createSidebarObserver(
         return;
       }
       if (!allowRead || flight || (time < next && next - time <= 10000)) return;
+      if (time < idleUntil && idleUntil - time <= idleInterval) return;
       next = time + interval;
+      idleUntil = idle ? time + idleInterval : 0;
       const control = new AbortController();
       flight = control;
       void (async () => {
@@ -114,10 +131,12 @@ export function createSidebarObserver(
             )
               accepted.set(row.id, row.nameHash);
           }
+          if (accepted.size) idleUntil = 0;
           sampled = time;
           replace(accepted);
         } catch {
           if (!control.signal.aborted && !stopped) {
+            idleUntil = 0;
             next = now() + 10000;
             replace(new Map());
           }

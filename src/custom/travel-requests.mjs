@@ -1,6 +1,9 @@
 import { statSync } from "node:fs";
 import { open, stat as statAsync } from "node:fs/promises";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import {
+  setImmediate as yieldToEventLoop,
+  setTimeout as sleep,
+} from "node:timers/promises";
 const decode = (value) => {
   if (typeof value !== "string") return value;
   try {
@@ -169,7 +172,10 @@ export function pendingRequest(events) {
  * A partial scan never supplies a request: an answer may be later in the file.
  * Only file metadata is checked on the button/poll path, never history contents.
  */
-export function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
+export function createRequestReader({
+  now = () => performance.now(),
+  yieldWork = (ms) => (ms ? sleep(ms) : yieldToEventLoop()),
+} = {}) {
   const cache = new Map(),
     jobs = new Set(),
     CHUNK = 256 * 1024,
@@ -177,6 +183,16 @@ export function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
   const sameFile = (a, b) => a.ino === b.ino && a.dev === b.dev;
   const sameVersion = (a, b) =>
     sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+
+  // Share one 256 KiB read slot every 2 ms across all cards. A pause in
+  // polling cannot accumulate credit for a burst of reads on reconnect.
+  let nextRead = 0;
+  function waitForRead() {
+    const time = now();
+    const start = Math.max(time, nextRead);
+    nextRead = start + 2;
+    return yieldWork(Math.ceil(start - time));
+  }
 
   function consume(entry, chunk) {
     let start = 0;
@@ -216,7 +232,7 @@ export function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
     const current = () => cache.get(key) === entry;
     try {
       // Never perform cold replay in the call that handles a button/poll.
-      await yieldWork();
+      await waitForRead();
       if (!current()) return;
       file = await open(entry.path, "r");
       if (!sameVersion(version, await file.stat())) {
@@ -236,9 +252,9 @@ export function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
         if (!current()) return;
         consume(entry, chunk.subarray(0, bytesRead));
         entry.offset += bytesRead;
-        // Disk reads can resolve quickly from cache; explicitly let input and
-        // WebSocket/watchdog events run between every bounded parsing batch.
-        await yieldWork();
+        // Leave room for key presses and the Stream Deck connection even
+        // when all histories are in the filesystem cache.
+        if (entry.offset < version.size) await waitForRead();
       }
       entry.mtimeMs = version.mtimeMs;
       const latest = await statAsync(entry.path);
@@ -308,7 +324,10 @@ export function createRequestReader({ yieldWork = yieldToEventLoop } = {}) {
     }
   }
   // Cancels obsolete scans on controller shutdown without waiting on disk.
-  requestFor.clear = () => cache.clear();
+  requestFor.clear = () => {
+    cache.clear();
+    nextRead = 0;
+  };
   // A deterministic drain for fixture tests and private performance diagnostics.
   requestFor.idle = async () => {
     while (jobs.size) await Promise.all([...jobs]);
