@@ -1,4 +1,7 @@
 import test from "node:test";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import {
   installTravelPilot,
@@ -6,7 +9,7 @@ import {
   projectTask,
 } from "../../src/custom/travel-pilot.mjs";
 
-function fixture() {
+function fixture({ useHistory = false } = {}) {
   let now = 1800000000000;
   let task = {
     id: "task-a",
@@ -43,7 +46,7 @@ function fixture() {
     workdesk,
     agentStatus,
     settingsTargets: {},
-    requestFor: (t) => t.pendingRequest,
+    requestFor: useHistory ? undefined : (t) => t.pendingRequest,
     liveInput: {
       requestFor: () => liveRequest,
       update: (ids) => subscriptions.push(ids),
@@ -386,5 +389,85 @@ test("a completed and read card retires only an old question, preserving newer a
     await f.pilot.poll({ localOnly: true });
     assert.equal(f.status(), "needs-input");
   }
+  assert.equal(f.acknowledgements.length, 0);
+});
+
+test("progress keeps INPUT on the key without carrying forward a question or action token", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "streamdex-prompt-"));
+  const file = join(root, "fixture.jsonl");
+  const f = fixture({ useHistory: true });
+  t.after(() => {
+    f.pilot.stop();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const line = (payload) =>
+    JSON.stringify({ type: "response_item", payload }) + "\n";
+  writeFileSync(
+    file,
+    line({
+      type: "function_call",
+      name: "functions.request_user_input_async",
+      call_id: "format",
+      arguments: JSON.stringify({ questions: [{ title: "Which format?" }] }),
+    }),
+  );
+  f.task({ rolloutPath: file });
+  f.response({
+    ok: true,
+    appRunning: true,
+    threadId: "task-a",
+    windowId: "window-a",
+    kind: "running",
+    choices: [],
+  });
+  await f.mount();
+  await f.pilot.poll();
+  const nativeReads = f.calls.length;
+  const key = () => f.images.get("task-key");
+  await t.waitFor(() => assert.match(key(), /INPUT/));
+  for (let i = 0; i < 3; i++) {
+    appendFileSync(
+      file,
+      line({ type: "message", role: "assistant", content: [] }),
+    );
+    await f.pilot.poll({ localOnly: true });
+    assert.equal(f.frame().request, undefined);
+    assert.equal(f.frame().sessions[0].pendingRequest, undefined);
+    assert.equal(f.pair().kind, "running");
+    assert.equal(f.pair().left.operation, "open");
+    assert.match(key(), /INPUT/);
+    await f.pilot.animate();
+    assert.match(key(), /INPUT/);
+    await t.waitFor(() => assert.equal(f.frame().request?.kind, "question"));
+  }
+  appendFileSync(
+    file,
+    line({
+      type: "message",
+      role: "user",
+      content: [
+        {
+          type: "input_text",
+          text:
+            "<send_user_message_question_reply>" +
+            JSON.stringify([
+              {
+                questionItemId: JSON.stringify([
+                  "request_user_input_async",
+                  "format",
+                  0,
+                ]),
+                answer: "Short",
+              },
+            ]) +
+            "</send_user_message_question_reply>",
+        },
+      ],
+    }),
+  );
+  await f.pilot.poll({ localOnly: true });
+  await t.waitFor(() => assert.match(key(), /RUN/));
+  assert.equal(f.frame().request, undefined);
+  assert.equal(f.calls.length, nativeReads);
   assert.equal(f.acknowledgements.length, 0);
 });

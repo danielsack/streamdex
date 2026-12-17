@@ -231,3 +231,114 @@ test("a missing history invalidates a cached question and can recover without re
   writeFileSync(path, question("recovered"));
   assert.equal((await read(reader, task)).id, "recovered");
 });
+
+test("progress keeps a display hint for the exact question, never a request during replay", async (t) => {
+  const { task, path } = fixture(t, question());
+  let changes = 0;
+  const reader = createRequestReader({ onChange: () => changes++ });
+  assert.equal(reader(task), undefined);
+  assert.equal(reader.checkingQuestion(task), false);
+  await reader.idle();
+  assert.equal(changes, 1);
+  assert.equal(reader(task).kind, "question");
+  for (const [event, expected] of [
+    [padding, "question-a"],
+    [question("second"), "second"],
+    [answer("second") + answer(), undefined],
+  ]) {
+    appendFileSync(path, event);
+    assert.equal(reader(task), undefined);
+    assert.equal(reader.checkingQuestion(task), true);
+    assert.equal(reader.checkingQuestion({ ...task, id: "another" }), false);
+    assert.equal(
+      reader.checkingQuestion({ ...task, rolloutPath: path + ".other" }),
+      false,
+    );
+    await reader.idle();
+    assert.equal(reader.checkingQuestion(task), false);
+    assert.equal(reader(task)?.id, expected);
+  }
+  assert.equal(changes, 4);
+  appendFileSync(path, padding);
+  await read(reader, task);
+  assert.equal(changes, 4);
+});
+
+test("continued writes cannot extend a three-second recheck or cause repaint loops", async (t) => {
+  const { task, path } = fixture(t, question());
+  let time = 0,
+    changes = 0;
+  const reader = createRequestReader({
+    now: () => time,
+    onChange: () => changes++,
+  });
+  await read(reader, task);
+  appendFileSync(path, padding);
+  for (time of [0, 1500, 2999, 3000, 4000]) {
+    assert.equal(reader(task), undefined);
+    assert.equal(reader.checkingQuestion(task), time < 3000);
+    // Another write lands before the scheduled read can finish.
+    appendFileSync(path, padding);
+    await reader.idle();
+    assert.equal(changes, 1);
+  }
+  assert.equal((await read(reader, task)).kind, "question");
+  assert.equal(reader.checkingQuestion(task), false);
+  assert.equal(changes, 2);
+});
+
+test("invalidated replay drops the hint immediately, and shutdown suppresses late updates", async (t) => {
+  for (const mode of ["missing", "replace", "truncate", "rewrite", "clear"]) {
+    const { task, path } = fixture(t, question());
+    let changes = 0;
+    const reader = createRequestReader({ onChange: () => changes++ });
+    await read(reader, task);
+    appendFileSync(path, padding);
+    reader(task);
+    assert.equal(reader.checkingQuestion(task), true);
+    if (mode === "clear") reader.clear();
+    if (mode === "missing") rmSync(path);
+    if (mode === "replace") {
+      writeFileSync(path + ".new", padding.repeat(2));
+      renameSync(path + ".new", path);
+    }
+    if (mode === "truncate") writeFileSync(path, "");
+    if (mode === "rewrite") {
+      const { size, mtimeMs } = statSync(path);
+      writeFileSync(path, " ".repeat(size));
+      utimesSync(path, new Date(mtimeMs + 1000), new Date(mtimeMs + 1000));
+    }
+    assert.equal(reader.checkingQuestion(task), false, mode);
+    await reader.idle();
+    assert.equal(changes, mode === "clear" ? 1 : 2, mode);
+    assert.equal(reader(task), undefined, mode);
+    await reader.idle();
+    assert.equal(
+      reader(task)?.id,
+      mode === "clear" ? "question-a" : undefined,
+      mode,
+    );
+  }
+});
+
+test("a failed recheck clears the hint and alerts the display without retrying", async (t) => {
+  const { task, path } = fixture(t, question());
+  let fail = false,
+    changes = 0;
+  const reader = createRequestReader({
+    yieldWork: async () => {
+      if (fail) throw Error("fixture");
+    },
+    onChange: () => changes++,
+  });
+  await read(reader, task);
+  fail = true;
+  appendFileSync(path, padding);
+  assert.equal(reader(task), undefined);
+  assert.equal(reader.checkingQuestion(task), true);
+  await reader.idle();
+  assert.equal(reader.checkingQuestion(task), false);
+  assert.equal(changes, 2);
+  assert.equal(await read(reader, task), undefined);
+  assert.equal(changes, 2);
+});

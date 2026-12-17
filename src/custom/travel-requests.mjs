@@ -173,6 +173,7 @@ export function pendingRequest(events) {
  * Only file metadata is checked on the button/poll path, never history contents.
  */
 export function createRequestReader({
+  onChange,
   now = () => performance.now(),
   yieldWork = (ms) => (ms ? sleep(ms) : yieldToEventLoop()),
 } = {}) {
@@ -183,6 +184,23 @@ export function createRequestReader({
   const sameFile = (a, b) => a.ino === b.ino && a.dev === b.dev;
   const sameVersion = (a, b) =>
     sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+
+  const grew = (before, after) =>
+    sameFile(before, after) && after.size > before.size;
+  const unchangedOrGrew = (before, after) =>
+    sameVersion(before, after) || grew(before, after);
+
+  async function notify() {
+    // A redraw failure must not discard the scan or reject the worker.
+    try {
+      await onChange?.();
+    } catch {}
+  }
+  function discard(key) {
+    const checking = cache.get(key)?.recheck;
+    cache.delete(key);
+    if (checking && onChange) queueMicrotask(notify);
+  }
 
   // Share one 256 KiB read slot every 2 ms across all cards. A pause in
   // polling cannot accumulate credit for a burst of reads on reconnect.
@@ -235,8 +253,10 @@ export function createRequestReader({
       await waitForRead();
       if (!current()) return;
       file = await open(entry.path, "r");
-      if (!sameVersion(version, await file.stat())) {
-        if (current()) cache.delete(key);
+      // More progress may arrive while waiting for a read slot. Consume only
+      // the scheduled prefix and let the next poll pick up the rest.
+      if (!unchangedOrGrew(version, await file.stat())) {
+        if (current()) discard(key);
         return;
       }
       const chunk = Buffer.alloc(CHUNK);
@@ -259,17 +279,24 @@ export function createRequestReader({
       entry.mtimeMs = version.mtimeMs;
       const latest = await statAsync(entry.path);
       if (!current()) return;
+      if (entry.recheck && !unchangedOrGrew(entry.recheck.version, latest)) {
+        discard(key);
+        return;
+      }
       if (sameVersion(version, latest)) {
         entry.result = entry.tracker.read();
         entry.version = version;
-      } else if (!sameFile(version, latest) || latest.size <= version.size) {
+        const changed = !!entry.recheck || entry.result?.kind === "question";
+        entry.recheck = undefined;
+        return changed;
+      } else if (!grew(version, latest)) {
         // A replacement/rewrite cannot reuse the incremental tracker.
-        cache.delete(key);
-      }
+        discard(key);
+      } else if (entry.recheck) entry.recheck.version = latest;
       // Appended bytes are picked up on the next poll. Until then, do not
       // publish an older request that may already have a matching reply.
     } catch {
-      if (current()) cache.delete(key);
+      if (current()) discard(key);
     } finally {
       await file?.close().catch(() => {});
     }
@@ -283,14 +310,18 @@ export function createRequestReader({
       let entry = cache.get(key);
       if (
         !entry ||
+        entry.id !== task.id ||
         entry.path !== task.rolloutPath ||
         !sameFile(entry, version) ||
+        (entry.recheck && !unchangedOrGrew(entry.recheck.version, version)) ||
         version.size < entry.offset ||
         (!entry.job &&
           version.size === entry.offset &&
           version.mtimeMs !== entry.mtimeMs)
       ) {
+        discard(key);
         entry = {
+          id: task.id,
           path: task.rolloutPath,
           ino: version.ino,
           dev: version.dev,
@@ -306,23 +337,47 @@ export function createRequestReader({
       while (cache.size > 32) cache.delete(cache.keys().next().value);
       if (entry.version && sameVersion(entry.version, version))
         return entry.result;
+      // Keep only a display hint while checking progress on a known question.
+      // Subsequent appends cannot restart the deadline or expose old controls.
+      if (entry.recheck) entry.recheck.version = version;
+      else if (
+        task.id &&
+        entry.result?.kind === "question" &&
+        grew(entry.version, version)
+      )
+        entry.recheck = { since: now(), version };
       entry.result = undefined;
       entry.version = undefined;
       if (!entry.job) {
         const job = scan(key, entry, version);
         entry.job = job;
         jobs.add(job);
-        void job.finally(() => {
+        void job.then((changed) => {
           entry.job = undefined;
           jobs.delete(job);
+          if (changed && cache.get(key) === entry && entry.version === version)
+            void notify();
         });
       }
       return undefined;
     } catch {
-      cache.delete(key);
+      discard(key);
       return undefined;
     }
   }
+
+  requestFor.checkingQuestion = (task) => {
+    const entry = task?.id && cache.get(task.id);
+    if (!entry?.recheck || entry.path !== task.rolloutPath) return false;
+    const age = now() - entry.recheck.since;
+    if (age < 0 || age >= 3000) return false;
+    try {
+      if (unchangedOrGrew(entry.recheck.version, statSync(entry.path)))
+        return true;
+    } catch {}
+    discard(task.id);
+    return false;
+  };
   // Cancels obsolete scans on controller shutdown without waiting on disk.
   requestFor.clear = () => {
     cache.clear();
