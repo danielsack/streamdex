@@ -172,14 +172,15 @@ export class CommandAction extends SingletonAction<CommandSettings> {
         await actionInstance.showOk();
       }
     } catch (error) {
-      streamDeck.logger.error(`Command ${command.id} failed`, error);
+      streamDeck.logger.error("Command failed");
       if (actionInstance.isDial() && command.mode === "mode-toggle") {
         await renderFeedback(actionInstance, {
           ...dialFailureFeedback(command.value.toUpperCase()),
           title: pickerFailureLabel(error),
         });
       }
-      await actionInstance.showAlert();
+      if (actionInstance.isKey() || actionInstance.isDial())
+        await actionInstance.showAlert();
     }
   }
 

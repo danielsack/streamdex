@@ -4,6 +4,13 @@ User-visible changes are recorded here. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+### Security
+
+- Plus decisions open the selected chat for review. Mobile rechecks held requests. Voice verifies the session before acting.
+- Cards follow the signed-in account. Local state, diagnostics, helper checks, task links, and optional light requests have tighter safeguards.
+- Installation checks the full kit. Rollback validates the backup and keeps new and edited profiles.
+- Updated the SDK, parser, and build dependencies, and restricted the demo's browser permissions.
+
 ### Fixed
 
 - An unanswered question keeps its INPUT label during short progress updates. The key refreshes when a reply or dismissal is confirmed.

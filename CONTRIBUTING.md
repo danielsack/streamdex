@@ -51,3 +51,9 @@ GitHub Actions runs on an isolated macOS Apple Silicon runner with read-only rep
 Do not include credentials, live profiles, task databases, personal paths, internal URLs, restricted product/build details, raw logs, or captures of real work. Keep sensitive security details private; [SECURITY.md](SECURITY.md) describes the experiment's limits. Follow policies and agreements that apply to your contribution. The project's personal-capacity statement does not establish rights to third-party material.
 
 Keep per-request authorization explicit. Do not add global permission escalation, automatic security-warning confirmation, or publication controls to the default device actions.
+
+## Commit privacy
+
+Use your [GitHub noreply address](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) for authors, committers, and credit trailers. Check before pushing with `python3 scripts/check-identities.py "$(git rev-parse origin/main)" "$(git rev-parse HEAD)"`. CI checks new commits. A check after upload cannot prevent disclosure in the branch itself.
+
+When squashing, explicitly choose a GitHub noreply author address and check the merge message for credit trailers. Verify the resulting commit as well.

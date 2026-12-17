@@ -71,43 +71,113 @@ export function createCodexReadResolver(
   let next = 0,
     unread,
     modifiedAt = 0,
-    cached;
-  return (task) => {
-    if (path && now() >= next) {
-      next = now() + 1000;
+    cached,
+    owner,
+    migrated = false,
+    observedAccount = false,
+    observedState = false,
+    legacyIdentity;
+
+  // Share one versioned projection between the task query and the read badges.
+  // Never downgrade a migrated or owner-aware installation on sign-out.
+  function refresh() {
+    if (!path) return;
+    next = now() + 1000;
+    try {
+      let snapshot;
       try {
-        const snapshot = sqliteState();
-        if (snapshot) {
-          unread = localUnread(snapshot.state);
-          modifiedAt = snapshot.modifiedAt;
-          cached = undefined;
-        } else {
-          const before = stat(path),
-            key = fingerprint(before);
-          if (
-            !Number.isFinite(before.size) ||
-            before.size < 0 ||
-            before.size > MAX_STATE_BYTES
-          )
-            throw Error("State exceeds read budget");
-          if (key !== cached) {
-            const text = read(path, "utf8");
-            if (Buffer.byteLength(text, "utf8") > MAX_STATE_BYTES)
-              throw Error("State exceeds read budget");
-            const state = JSON.parse(text),
-              after = stat(path);
-            if (key !== fingerprint(after)) throw Error("Changed during read");
-            unread = localUnread(state);
-            modifiedAt = after.mtimeMs;
-            cached = key;
-          }
-        }
-      } catch {
-        unread = undefined;
-        modifiedAt = 0;
-        cached = undefined;
+        snapshot = sqliteState();
+      } catch (error) {
+        migrated = true;
+        throw error;
       }
+      let state;
+      if (snapshot) {
+        migrated = observedState = true;
+        if (cached === snapshot) return;
+        state = snapshot.state;
+        modifiedAt = snapshot.modifiedAt;
+        cached = snapshot;
+      } else {
+        if (migrated) throw Error("Global database unavailable");
+        let before;
+        try {
+          before = stat(path);
+        } catch (e) {
+          if (e.code !== "ENOENT" || observedState) throw e;
+          owner = "legacy";
+          return;
+        }
+        observedState = true;
+        const key = fingerprint(before);
+        if (
+          !Number.isFinite(before.size) ||
+          before.size < 0 ||
+          before.size > MAX_STATE_BYTES
+        )
+          throw Error("State exceeds read budget");
+        if (key === cached) return;
+        const text = read(path, "utf8");
+        if (Buffer.byteLength(text, "utf8") > MAX_STATE_BYTES)
+          throw Error("State exceeds read budget");
+        state = JSON.parse(text);
+        const after = stat(path);
+        if (key !== fingerprint(after)) throw Error("Changed during read");
+        modifiedAt = after.mtimeMs;
+        cached = key;
+      }
+      unread = localUnread(state);
+      const account = projectAccountState(state);
+      if (account) {
+        observedAccount = true;
+        owner = {
+          owner: account.owner,
+          userId: account.userId,
+          accountId: account.accountId,
+          readIdentity: account.readIdentity,
+        };
+      } else if (
+        !migrated &&
+        !observedAccount &&
+        object(state) &&
+        !Object.hasOwn(state, "electron-renderer-content-owner") &&
+        !Object.hasOwn(state, "electron-account-renderer-state-v1") &&
+        !Object.keys(state).some((k) =>
+          k.startsWith("electron-owner-atoms:"),
+        ) &&
+        !state["electron-persisted-atom-state"]?.[
+          "primary-aeon-selection-v1"
+        ] &&
+        (!Object.hasOwn(state, "electron-thread-read-state-v1") || unread)
+      ) {
+        // Only a genuinely legacy threads schema may use this result.
+        const identity =
+          state["electron-thread-read-state-v1"]?.legacyMigration?.identityKey;
+        if (legacyIdentity && legacyIdentity !== identity) {
+          observedAccount = true;
+          owner = unread = undefined;
+          return;
+        }
+        legacyIdentity = identity;
+        owner = "legacy";
+      } else {
+        observedAccount = true;
+        owner = unread = undefined;
+      }
+    } catch {
+      owner = unread = cached = undefined;
+      modifiedAt = 0;
     }
+  }
+  function resolveRead(task) {
+    if (now() >= next) refresh();
     return projectRead(task, unread, modifiedAt, now());
+  }
+  resolveRead.currentOwner = () => {
+    // Always check the DB/WAL or JSON fingerprint before using cached cards,
+    // even within the normal unread refresh interval.
+    refresh();
+    return owner;
   };
+  return resolveRead;
 }

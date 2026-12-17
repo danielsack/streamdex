@@ -1,6 +1,5 @@
 import {
   action,
-  type Action,
   type KeyDownEvent,
   SingletonAction,
   type WillAppearEvent,
@@ -41,7 +40,7 @@ export class HealthAction extends SingletonAction {
     );
   }
 
-  private async draw(actionInstance: Action): Promise<void> {
+  private async draw(actionInstance: WillAppearEvent["action"]): Promise<void> {
     if (!actionInstance.isKey()) return;
     const snapshot = collectHealth(codexStore);
     const component = HEALTH_COMPONENTS[

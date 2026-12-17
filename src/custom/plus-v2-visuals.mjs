@@ -66,14 +66,6 @@ export function contextButtons(pair) {
     if (c.operation === "none") {
       label = "Select task";
       color = C.muted;
-    } else if (c.action === "allow" || c.action === "start") {
-      label = c.action === "allow" ? "Hold allow" : "Hold start";
-      icon = "check";
-      color = C.amber;
-    } else if (c.action === "deny") {
-      label = "Reject";
-      icon = "reject";
-      color = C.red;
     } else if (c.action === "interrupt") {
       label = "Stop";
       icon = "stop";
@@ -136,6 +128,13 @@ export function stripSvg(
     svg +=
       txt(label, 100, 57, 16, C.white, 400) +
       `<rect x="18" y="79" width="164" height="5" rx="2" fill="#31353C"/><rect x="18" y="79" width="${164 * fraction}" height="5" rx="2" fill="${C.green}"/>`;
+  } else if (
+    column === 1 &&
+    (pair.kind === "approval" || pair.kind === "plan")
+  ) {
+    const label = pair.kind === "approval" ? "Review request" : "Review plan";
+    svg +=
+      glyph("open", 86, 34, 28, C.amber) + txt(label, 100, 87, 17, C.amber);
   } else if (column === 3) {
     svg +=
       glyph(page === "more" ? "back" : "more", 86, 34, 28, C.blue) +

@@ -1,5 +1,5 @@
 import streamDeck from "@elgato/streamdeck";
-import { chmodSync } from "node:fs";
+import { prepareHelper } from "./lib/helper-integrity.js";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { WorkdeskAction } from "./actions/workdesk.js";
@@ -26,8 +26,10 @@ import { installTravelVoice } from "./custom/travel-voice.mjs";
 import { installTravelMore } from "./custom/travel-more.mjs";
 import { installPlusV2 } from "./custom/plus-v2.mjs";
 import { createReasoningController } from "./custom/reasoning-control.mjs";
-for (const name of ["codex-ui-control", "travel-ui-control", "voice-control"])
-  chmodSync(fileURLToPath(new URL("./" + name, import.meta.url)), 0o755);
+declare const __HELPER_HASHES__: Record<string, string>;
+for (const [name, digest] of Object.entries(__HELPER_HASHES__)) {
+  prepareHelper(fileURLToPath(new URL("./" + name, import.meta.url)), digest);
+}
 const workdesk = new WorkdeskAction(),
   agentStatus = new AgentStatusAction(),
   command = new CommandAction();
@@ -43,7 +45,6 @@ const common = {
   executeCommand,
   async runWorkdeskGlobal(command: string): Promise<void> {
     await dispatchGlobal(command);
-    if (command === "voice") travelVoice.afterToggle();
   },
   startDictation,
   endDictation,
@@ -98,7 +99,6 @@ process.once("exit", () => {
   codexStore.close();
 });
 await streamDeck.connect();
-streamDeck.settings.useExperimentalMessageIdentifiers = true;
 travelPilot.start();
 refresh.start();
 await refresh.runNow();

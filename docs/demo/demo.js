@@ -14,7 +14,7 @@
       ["Review draft", "Writing", "READY"],
       ["Check sources", "Research", "RUN"],
       ["Check access", "Research", "ERROR"],
-      ["Choose format", "Reporting", "INPUT"],
+      ["Share draft", "Reporting", "INPUT", "approval"],
       ["Weekly update", "Reporting", "READY"],
       ["Build visual", "Design", "RUN"],
     ];
@@ -45,8 +45,14 @@
     $("announcement").textContent = s;
   };
   const selected = () => d.tasks[d.selected];
+  let openRequest = null;
   function app(message, respond = false) {
+    openRequest = respond ? selected() : null;
     $("app-message").textContent = message;
+    $("respond").textContent =
+      openRequest?.request === "approval"
+        ? "Decline in simulated app"
+        : "Answer in simulated app";
     $("respond").hidden = !respond;
   }
   const key = (title, sub, run, color = "#A7ADB7") => ({
@@ -90,7 +96,8 @@
           key("Volume +", d.volume + "%", () => d.turnDial(3, 1)),
         ];
   d.context = () => {
-    const s = selected().state;
+    const { state: s, request } = selected();
+    if (s === "INPUT" && request === "approval") return ["Review request"];
     return s === "INPUT"
       ? ["Question", "Options"]
       : s === "RUN"
@@ -108,13 +115,13 @@
           d.voice
             ? [d.mic ? "Mic on" : "Mic muted", d.speaker ? "Sound on" : "Muted"]
             : ["Quick chat", "New task"],
-          ["More →", "More →"],
+          ["More →"],
         ]
       : [
           ["Light info", "Light info"],
           ["Light info", "Light info"],
           [d.fast ? "Fast on" : "Fast", d.plan ? "Plan on" : "Plan"],
-          ["← Tasks", "← Tasks"],
+          ["← Tasks"],
         ];
   d.dialLabels = () =>
     [0, 1]
@@ -155,15 +162,14 @@
     }
     if (t.state === "INPUT")
       app(
-        "The task asks: " +
-          (d.selected === 5
-            ? "Which format should I use?"
-            : "Which audience should the brief address?"),
+        t.request === "approval"
+          ? "Allow the agent to share the draft with the team?"
+          : "Which audience should the brief address?",
         true,
       );
     else if (t.state === "ERROR")
       app(
-        "This fictional task could not access a source. Inspect and resolve the problem in Codex; the deck does not retry it automatically.",
+        "This task could not access a source. Open the chat in Codex to check what happened.",
       );
     else app("Opened the simulated " + t.title + " conversation.");
     say("Opened " + t.title + ".");
@@ -177,7 +183,7 @@
         if (side === "left") d.fast = !d.fast;
         else d.plan = !d.plan;
         say(
-          "Changed the selected task’s " +
+          "Changed the selected task's " +
             (side === "left" ? "Fast" : "Plan") +
             " mode.",
         );
@@ -211,7 +217,7 @@
         side === "right" &&
         !["INPUT", "RUN"].includes(selected().state)
       ) {
-        app("The selected task’s review panel would open in Codex.");
+        app("The selected task's review panel would open in Codex.");
         say("Opened review for " + selected().title + ".");
       } else openTask();
     } else if (column === 2) {
@@ -311,7 +317,10 @@
     $("selected-status").textContent = selected().state;
     $("selected-status").style.color = selected().color;
     $("selected-description").textContent = {
-      INPUT: "An unanswered question takes priority over running activity.",
+      INPUT:
+        selected().request === "approval"
+          ? "Review request opens this chat. Make your decision in Codex."
+          : "An unanswered question takes priority over running activity.",
       RUN: "The agent is working. Motion signals activity, not percentage complete.",
       READY: "A completed response is waiting to be opened.",
       ERROR: "Open the task to inspect the problem.",
@@ -356,11 +365,12 @@
         const el = document.createElement("div");
         el.className = "segment";
         labels.forEach((label, index) => {
-          if (col === 3 && index === 1) return;
           const b = document.createElement("button");
           b.textContent = label;
           b.dataset.control = "touch-" + col + "-" + index;
-          if (col === 3) b.style.gridColumn = "span 2";
+          if (labels.length === 1) b.style.gridColumn = "span 2";
+          if (col === 1 && labels.length === 1)
+            b.style.setProperty("--ink", colors.INPUT);
           if (col === 2 && d.page === "tasks" && d.voice) {
             const on = index === 0 ? d.mic : d.speaker;
             b.setAttribute("aria-pressed", String(!on));
@@ -412,10 +422,11 @@
     document
       .querySelectorAll("[data-scenario]")
       .forEach((x) => x.setAttribute("aria-pressed", "false"));
-    d.tasks = initial.map(([title, project, state]) => ({
+    d.tasks = initial.map(([title, project, state, request]) => ({
       title,
       project,
       state,
+      request,
       color: colors[state],
     }));
     Object.assign(d, {
@@ -452,7 +463,7 @@
           .querySelectorAll("[data-scenario]")
           .forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
         d.page = "tasks";
-        d.selected = { input: 1, ready: 2, error: 4, voice: 0 }[
+        d.selected = { input: 5, ready: 2, error: 4, voice: 0 }[
           b.dataset.scenario
         ];
         if (["ready", "input", "error"].includes(b.dataset.scenario)) {
@@ -470,20 +481,24 @@
           );
         } else {
           d.voice = false;
-          app("Select Question, Open task, or Review on the touch strip.");
+          app("Select " + d.context()[0] + " on the touch strip.");
         }
         d.pending = null;
         render();
-        say("Scenario: " + b.textContent.trim());
+        say(b.innerText.trim());
       }),
   );
   $("respond").onclick = () => {
+    if (openRequest !== selected() || selected().state !== "INPUT") return;
+    const approval = openRequest.request === "approval";
     selected().state = "RUN";
     selected().color = colors.RUN;
     app(
-      "Your fictional answer was sent in the simulated app. The agent resumes.",
+      approval
+        ? "You declined in the simulated app. The draft stays private and the task resumes."
+        : "You answered in the simulated app. The task resumes.",
     );
-    say("Answer sent in the simulated app. Task now RUN.");
+    say(selected().title + " is running again.");
     render();
   };
   $("lighting").onchange = (e) => {
@@ -507,4 +522,33 @@
   $("reset").onclick = reset;
   d.render = render;
   reset();
+
+  // Browsers can isolate local files from each other, even sibling captions.
+  // Use native timed text offline without opening the policy to other URLs.
+  const captions = document.querySelector("#walkthrough track");
+  if (location.protocol === "file:" && typeof VTTCue !== "undefined") {
+    const film = captions.parentElement;
+    captions.remove();
+    const offline = film.addTextTrack("captions", "English", "en");
+    offline.mode = "showing";
+    let start = 0;
+    for (const [end, text] of [
+      [3.2, "Eight tasks. Motion signals activity and color signals status."],
+      [6.4, "Select an amber task to open its question in Codex."],
+      [15.4, "Dictate a reply, then review the draft in the app."],
+      [19, "Send the answer in Codex. The task resumes and shows RUN."],
+      [24.3, "Open a completed response. READY becomes SEEN."],
+      [
+        29.8,
+        "Open another question, choose a format in Codex, and send the answer.",
+      ],
+      [32.8, "Select a completed task to open its response."],
+      [36.8, "Try the interactive demo or explore Streamdex on GitHub."],
+    ]) {
+      offline.addCue(new VTTCue(start, end, text));
+      start = end;
+    }
+  } else {
+    captions.src = captions.dataset.src;
+  }
 })();

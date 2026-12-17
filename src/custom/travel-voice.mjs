@@ -222,13 +222,73 @@ export function installTravelVoice({
   const controller = createVoiceController({ call, now, onChange: changed });
   async function changed() {
     const s = controller.view(),
-      next = JSON.stringify([s.ok, s.active, s.targetId]);
+      next = JSON.stringify([s.ok, s.active, s.targetId, s.session?.token]);
     if (next !== signature) {
       generation++;
       signature = next;
     }
     await drawAll();
     await Promise.all([...clients.values()].map((fn) => fn()));
+  }
+  function captureToggle(label) {
+    const s = controller.view(),
+      elapsed = now() - s.observedAt;
+    if (
+      stopped ||
+      actionBusy ||
+      !s.ok ||
+      !Number.isFinite(elapsed) ||
+      elapsed < 0 ||
+      elapsed > 6500 ||
+      !s.session?.enabled ||
+      !s.session.token ||
+      s.session.on !== s.active ||
+      (s.active ? !["active", "muted"].includes(label) : label !== "off")
+    )
+      return;
+    return {
+      generation,
+      on: s.active,
+      targetId: s.targetId,
+      token: s.session.token,
+      observedAt: s.observedAt,
+    };
+  }
+  async function performToggle(start) {
+    if (stopped || actionBusy || controller.isBusy())
+      return { ok: false, reason: "busy" };
+    // The global shortcut is a toggle. A directional AX button cannot silently
+    // reverse an intended stop if the session changed after the key was drawn.
+    const current = captureToggle(start?.on ? "active" : "off");
+    actionBusy = true;
+    try {
+      if (!start || !current) {
+        await call("show");
+        return { ok: false, reason: "unverified" };
+      }
+      const elapsed = now() - start.observedAt;
+      if (
+        !Number.isFinite(elapsed) ||
+        elapsed < 0 ||
+        elapsed > 6500 ||
+        ["generation", "on", "targetId", "token"].some(
+          (k) => current[k] !== start[k],
+        )
+      )
+        return { ok: false, reason: "session-changed" };
+      generation++;
+      toggledAt = now();
+      const result = await call("session", start);
+      if (!result?.ok || !result.state?.ok || result.state.active !== !start.on)
+        return { ok: false, reason: "not-confirmed" };
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: "unverified" };
+    } finally {
+      toggledAt = now();
+      actionBusy = false;
+      await poll();
+    }
   }
   function captureAction(kind) {
     const s = controller.view();
@@ -265,7 +325,7 @@ export function installTravelVoice({
       await runWorkdeskGlobal(start.command);
       return { ok: true };
     } catch (e) {
-      logger?.warn("Dynamic Voice action: " + String(e));
+      logger?.warn("Dynamic Voice action unavailable");
       return { ok: false, reason: "unverified" };
     } finally {
       actionBusy = false;
@@ -300,7 +360,7 @@ export function installTravelVoice({
   // skip a check. Explicit refreshes and key preflight always use poll directly.
   let toggledAt = -Infinity;
   function refreshVoice() {
-    void poll().catch((e) => logger?.warn("Travel Voice poll: " + String(e)));
+    void poll().catch(() => logger?.warn("Voice refresh failed"));
   }
   function backgroundRefresh() {
     const state = controller.view(),
@@ -316,14 +376,17 @@ export function installTravelVoice({
       return;
     refreshVoice();
   }
-  travelPilot?.setVoiceObserver?.(() => {
-    const s = controller.view();
-    if (!(visible.size || clients.size) || !s.ok) return undefined;
-    if (!s.active) return "off";
-    return s.controls?.find((c) => c.kind === "mic")?.on === false
-      ? "muted"
-      : "active";
-  });
+  travelPilot?.setVoiceObserver?.(
+    () => {
+      const s = controller.view();
+      if (!(visible.size || clients.size) || !s.ok) return undefined;
+      if (!s.active) return "off";
+      return s.controls?.find((c) => c.kind === "mic")?.on === false
+        ? "muted"
+        : "active";
+    },
+    { captureToggle, performToggle },
+  );
   const oldDraw = workdesk.draw;
   workdesk.draw = async function (a, s) {
     const settings = s ?? (await a.getSettings());
@@ -333,13 +396,27 @@ export function installTravelVoice({
   for (const name of ["onWillAppear", "onDidReceiveSettings"]) {
     const old = workdesk[name];
     workdesk[name] = async function (e) {
-      if (enabled(e.action, e.payload.settings)) {
-        pressed.delete(e.action.id);
-        visible.set(e.action.id, { a: e.action, s: e.payload.settings });
-        await draw(e.action, e.payload.settings);
-        void poll();
+      const {
+        action,
+        payload: { settings },
+      } = e;
+      if (!action.isKey()) return old?.call(this, e);
+      pressed.delete(action.id);
+      displayed.delete(action.id);
+      if (enabled(action, settings)) {
+        clients.delete(action.id);
+        visible.set(action.id, { a: action, s: settings });
+        await draw(action, settings);
+        refreshVoice();
         return;
       }
+      visible.delete(action.id);
+      // On More, both layouts have a standalone Voice key and no audio keys.
+      // Keep its displayed proof fresh using the same controller and timer.
+      if (settings?.travelPilot && settings.travelUtility === "voice") {
+        clients.set(action.id, () => oldDraw?.call(this, action, settings));
+        refreshVoice();
+      } else clients.delete(action.id);
       return old?.call(this, e);
     };
   }
@@ -360,13 +437,14 @@ export function installTravelVoice({
     if (!start || start.kind !== e.payload.settings.travelVoiceControl) return;
     const r = await performAction(start);
     if (!r.ok) {
-      logger?.warn("Travel dynamic toggle: " + r.reason);
+      logger?.warn("Voice control unavailable");
       notices.set(e.action.id, now() + 3500);
       await drawAll();
     }
   };
   const oldDisappear = workdesk.onWillDisappear;
   workdesk.onWillDisappear = async function (e) {
+    clients.delete(e.action.id);
     visible.delete(e.action.id);
     pressed.delete(e.action.id);
     displayed.delete(e.action.id);
@@ -383,6 +461,8 @@ export function installTravelVoice({
       toggledAt = now();
       refreshVoice();
     },
+    captureToggle,
+    performToggle,
     captureAction,
     performAction,
     attach(id, onChange) {

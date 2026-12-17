@@ -6,7 +6,15 @@ This is a staged candidate, not an approved release. Inspecting it is safe; live
 
 Use macOS on Apple Silicon, English Codex UI, Stream Deck 7.1 or later, and Stream Deck+ or Stream Deck Mobile configured for 15 keys (5 columns by 3 rows). The kit's local agent must have terminal and file access on this Mac. No separate Node or Xcode installation is needed for the prebuilt kit.
 
-From the extracted kit directory:
+## Verify the download first
+
+For a distributed kit, obtain the trusted SSH allowed-signers file independently of the download. It must bind the identity `streamdex` to the verified release key. Verify the detached signature against the ZIP before extracting it or running anything inside. Stop if the key, signature, or verification is missing. A local source build requires its own review.
+
+```sh
+ssh-keygen -Y verify -f "$TRUSTED_SIGNERS" -I streamdex -n streamdex -s "$KIT.sig" < "$KIT"
+```
+
+Set `KIT` to the ZIP path and `TRUSTED_SIGNERS` to your trusted file. From the verified, extracted kit directory:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
@@ -25,7 +33,7 @@ Choose exactly one preset:
 ./streamdex-setup install --light first-light.local --light second-light.local
 ```
 
-Replace example hostnames with your own Elgato light hostnames or IPv4 addresses. The helper validates at most two hosts, backs up existing Streamdex files, and opens the `.streamDeckPlugin` in the normal Stream Deck installer. Complete its dialogs, then run:
+Replace example hostnames with your own Elgato light hostnames or private or link-local IPv4 addresses. Each request uses a checked local address on port 9123. Redirects are refused. The helper validates at most two hosts, backs up existing Streamdex files, and opens the `.streamDeckPlugin` in the normal Stream Deck installer. Complete its dialogs, then run:
 
 ```sh
 ./streamdex-setup verify
@@ -51,7 +59,7 @@ Quit Stream Deck normally, then run:
 ./streamdex-setup rollback
 ```
 
-This restores the most recent pre-install Streamdex plugin, profiles and lighting configuration (or removes them if Streamdex was absent). It leaves unrelated plugins/profiles and your private read ledger alone. Backups are retained. Restart Stream Deck and select your previous profile.
+Rollback validates the backup inventory first. It restores the prior plugin, unchanged profiles, and configuration, and preserves new or edited profiles. An older receipt without integrity hashes requires manual recovery from your retained backup. Keep the recovery directory until you verify the result. It leaves unrelated plugins/profiles and your private read ledger alone. Backups are retained. Restart Stream Deck and select your previous profile.
 
 For first-install failures, you can continue using your existing profile immediately. Do not delete your earlier setup or backups.
 

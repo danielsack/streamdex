@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   rmSync,
@@ -609,4 +610,196 @@ describe("local Codex state integration", () => {
       vi.useRealTimers();
     }
   });
+});
+
+describe("account-scoped cards", () => {
+  const owner = (userId: string, accountId: string) =>
+    createHash("sha256")
+      .update(JSON.stringify([userId, accountId]))
+      .digest("hex");
+
+  it("scopes history before the limit and drops cached and in-flight work on a switch or sign-out", async () => {
+    const codexHome = mkdtempSync(join(tmpdir(), "streamdex-accounts-"));
+    const databasePath = join(codexHome, "state.sqlite");
+    const globalPath = join(codexHome, ".codex-global-state.sqlite");
+    const db = new DatabaseSync(databasePath);
+    const settings = new DatabaseSync(globalPath);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    let focused = "other-user";
+    const reader = vi.fn(() => "");
+    let release!: () => void;
+    const pending = new Promise<void>((r) => {
+      release = r;
+    });
+    const composer = vi.fn(async (id: string) => {
+      await pending;
+      return {
+        conversationId: id,
+        rendererWindowId: "example",
+        pendingInput: true,
+      };
+    });
+    const store = new CodexStore({
+      codexHome,
+      databasePath,
+      activeThreadId: () => focused,
+      rolloutReader: reader,
+      liveComposerReader: composer,
+    });
+    try {
+      db.exec(`CREATE TABLE threads (
+        id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT,
+        preview TEXT, recency_at_ms INTEGER, reasoning_effort TEXT,
+        model TEXT, archived INTEGER, creator_user_id TEXT COLLATE NOCASE,
+        creator_account_id TEXT COLLATE NOCASE
+      );
+      CREATE INDEX by_recency ON threads(recency_at_ms DESC);
+      CREATE TABLE thread_spawn_edges(child_thread_id TEXT, status TEXT);`);
+      settings.exec(`PRAGMA journal_mode=WAL; PRAGMA user_version=1;
+        CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key));`);
+      const put = settings.prepare(
+        "INSERT OR REPLACE INTO settings VALUES(?,?,?)",
+      );
+      function select(userId: string, accountId: string) {
+        const hash = owner(userId, accountId);
+        put.run(
+          "electron-owner-atoms:" + hash,
+          "primary-aeon-selection-v1",
+          JSON.stringify({ userId, accountId }),
+        );
+        put.run(
+          "global",
+          "electron-renderer-content-owner",
+          JSON.stringify(hash),
+        );
+      }
+      const insert = db.prepare(
+        "INSERT INTO threads VALUES(?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)",
+      );
+      let recency = Date.now();
+      function add(id: string, user: string | null, account: string | null) {
+        const file = join(codexHome, id + ".jsonl");
+        writeFileSync(file, "");
+        insert.run(id, file, codexHome, id, id, recency--, user, account);
+      }
+      add("other-user", "second", "work");
+      add("other-workspace", "first", "home");
+      add("no-user", null, "work");
+      add("no-workspace", "first", null);
+      for (let n = 0; n < 12; n++) add("case-" + n, "FIRST", "WORK");
+      add("mine", "first", "work");
+      expect(store.sessions()).toEqual([]);
+      select("first", "work");
+      expect(store.sessions().map((t) => t.id)).toEqual(["mine"]);
+      expect(store.focusedThread()).toBeUndefined();
+      await store.refreshLiveComposer(true);
+      expect(composer).not.toHaveBeenCalled();
+      expect(reader.mock.calls).toEqual([[join(codexHome, "mine.jsonl")]]);
+      focused = "mine";
+      clock.mockReturnValue(Date.now() + 701);
+      expect(store.focusedThread()?.id).toBe("mine");
+      const observation = store.refreshLiveComposer(true);
+      expect(composer).toHaveBeenCalledWith("mine");
+      select("second", "work");
+      expect(store.recentThreads().map((t) => t.id)).toEqual(["other-user"]);
+      expect(store.focusedThread()).toBeUndefined();
+      release();
+      await observation;
+      expect(store.liveComposerState()).toBeUndefined();
+      focused = "other-workspace";
+      select("first", "home");
+      expect(store.focusedThread()?.id).toBe("other-workspace");
+      expect(store.sessions().map((t) => t.id)).toEqual(["other-workspace"]);
+      put.run(
+        "global",
+        "electron-renderer-content-owner",
+        JSON.stringify("signed-out"),
+      );
+      expect(store.sessions()).toEqual([]);
+      expect(store.focusedThread()).toBeUndefined();
+      select("first", "work");
+      expect(store.latestThread()?.id).toBe("mine");
+      expect(reader.mock.calls).toEqual(
+        ["mine", "other-user", "other-workspace", "mine"].map((id) => [
+          join(codexHome, id + ".jsonl"),
+        ]),
+      );
+      put.run(
+        "global",
+        "electron-renderer-content-owner",
+        JSON.stringify(owner("absent", "work")),
+      );
+      expect(store.sessions()).toEqual([]);
+      settings.close();
+      rmSync(globalPath);
+      writeFileSync(
+        join(codexHome, ".codex-global-state.json"),
+        JSON.stringify({
+          "electron-renderer-content-owner": owner("first", "work"),
+          ["electron-owner-atoms:" + owner("first", "work")]: {
+            "primary-aeon-selection-v1": { userId: "first", accountId: "work" },
+          },
+        }),
+      );
+      expect(store.sessions()).toEqual([]);
+    } finally {
+      release();
+      clock.mockRestore();
+      store.close();
+      db.close();
+      if (settings.isOpen) settings.close();
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["", ", creator_user_id TEXT", ", creator_account_id TEXT"])(
+    "does not guess creator ownership in legacy schemas (%s)",
+    (columns) => {
+      const codexHome = mkdtempSync(join(tmpdir(), "streamdex-legacy-"));
+      const databasePath = join(codexHome, "state.sqlite");
+      const file = join(codexHome, ".codex-global-state.json");
+      const db = new DatabaseSync(databasePath);
+      const reader = vi.fn(() => "");
+      const store = new CodexStore({
+        codexHome,
+        databasePath,
+        activeThreadId: () => "example",
+        rolloutReader: reader,
+      });
+      try {
+        db.exec(`CREATE TABLE threads (
+        id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT,
+        preview TEXT, recency_at_ms INTEGER, reasoning_effort TEXT, model TEXT,
+        archived INTEGER ${columns}
+      );
+      CREATE TABLE thread_spawn_edges(child_thread_id TEXT, status TEXT);`);
+        db.prepare(
+          "INSERT INTO threads(id,rollout_path,cwd,title,preview,recency_at_ms,archived) VALUES('example',?,?,'task','demo',?,0)",
+        ).run(join(codexHome, "legacy.jsonl"), codexHome, Date.now());
+        expect(store.sessions().length).toBe(columns ? 0 : 1);
+        reader.mockClear();
+        writeFileSync(
+          file,
+          JSON.stringify({
+            "electron-renderer-content-owner": owner("first", "work"),
+            ["electron-owner-atoms:" + owner("first", "work")]: {
+              "primary-aeon-selection-v1": {
+                userId: "first",
+                accountId: "work",
+              },
+            },
+          }),
+        );
+        expect(store.sessions()).toEqual([]);
+        expect(store.focusedThread()).toBeUndefined();
+        writeFileSync(file, "{}");
+        expect(store.sessions()).toEqual([]);
+        expect(reader).not.toHaveBeenCalled();
+      } finally {
+        store.close();
+        db.close();
+        rmSync(codexHome, { recursive: true, force: true });
+      }
+    },
+  );
 });

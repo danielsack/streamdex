@@ -266,11 +266,13 @@ export function installTravelPilot(deps) {
       databasePath: store.databasePath,
       onChange: () => void poll({ localOnly: true }),
     });
-  const resolveRead = createCodexReadResolver(
-    store.codexHome
-      ? join(store.codexHome, ".codex-global-state.json")
-      : undefined,
-  );
+  const resolveRead =
+    store.resolveReadState ??
+    createCodexReadResolver(
+      store.codexHome
+        ? join(store.codexHome, ".codex-global-state.json")
+        : undefined,
+    );
   const withRequest = (task) => {
     if (!task) return task;
     const resolved = resolveRead(task);
@@ -289,17 +291,18 @@ export function installTravelPilot(deps) {
       pendingRequest: live || (retired ? undefined : historical),
     };
   };
-  const resolveProject =
+  const makeProjectResolver = () =>
     deps.projectName ||
     createProjectResolver(
       store.codexHome
         ? join(store.codexHome, ".codex-global-state.json")
         : undefined,
     );
+  let resolveProject = makeProjectResolver();
   const modes = new Map(),
     utilityPresses = new Map(),
     pendingUtilities = new Set();
-  let voiceObserver;
+  let voiceObserver, voiceActions;
   let voice = "unknown",
     voiceAt = 0,
     animationTimer,
@@ -308,6 +311,7 @@ export function installTravelPilot(deps) {
     readCandidate;
   const visible = new Map(),
     displayed = new Map(),
+    displayWrites = new Map(),
     pressed = new Map(),
     notices = new Map(),
     motionCards = new Map();
@@ -349,24 +353,49 @@ export function installTravelPilot(deps) {
   }
   async function draw(action, settings, register = true) {
     if (!enabled(action, settings)) return;
-    if (register) visible.set(action.id, { action, settings });
-    else if (!visible.has(action.id)) return;
+    if (register) {
+      syncAccount();
+      visible.set(action.id, { action, settings });
+    } else if (!visible.has(action.id)) return;
     motionCards.delete(action.id);
+    const write = Symbol();
+    displayWrites.set(action.id, write);
+    function publish(view) {
+      if (
+        displayWrites.get(action.id) !== write ||
+        !visible.has(action.id) ||
+        notices.has(action.id)
+      )
+        return;
+      displayed.set(action.id, view);
+    }
     if (settings.travelUtility) {
+      displayed.delete(action.id);
+      const status = liveVoice();
+      const toggle =
+        settings.travelUtility === "voice"
+          ? voiceActions?.captureToggle(status)
+          : undefined;
       await send(
         action,
         utilitySvg(settings.travelUtility, {
           active: modeState(settings.travelUtility),
-          voice: liveVoice(),
+          voice: status,
           phase,
           dictating: !!dictation?.active,
           notice: notices.get(action.id) || "",
           pending: pendingUtilities.has(action.id),
         }),
       );
+      if (
+        settings.travelUtility === "voice" &&
+        !pendingUtilities.has(action.id)
+      )
+        publish({ kind: "voice", toggle });
       return;
     }
     if (settings.travelRole === "left" || settings.travelRole === "right") {
+      displayed.delete(action.id);
       const live = currentPair(),
         latched = pressed.get(action.id),
         side = settings.travelRole;
@@ -394,7 +423,7 @@ export function installTravelPilot(deps) {
           notices.get(action.id) || "",
         ),
       );
-      displayed.set(action.id, view);
+      publish(view);
     } else {
       const index = Math.min(7, Math.max(0, Number(settings.slot || 1) - 1)),
         snapshot = frame.sessions[index];
@@ -429,7 +458,7 @@ export function installTravelPilot(deps) {
       if (motionStatus(task.status))
         motionCards.set(action.id, { action, task, slot: index + 1 });
       await send(action, taskSvg(task, index + 1, now()));
-      displayed.set(action.id, { snapshot, at: now() });
+      publish({ snapshot, at: now() });
     }
   }
   async function drawAll() {
@@ -442,6 +471,7 @@ export function installTravelPilot(deps) {
   async function animate() {
     // Animate cached card state only. One batch at a time prevents an image backlog.
     if (animating || !visible.size) return;
+    if (syncAccount()) return poll({ localOnly: true });
     animating = true;
     try {
       const previous = phase;
@@ -469,6 +499,29 @@ export function installTravelPilot(deps) {
     globalReadAt = -Infinity,
     healthReason,
     healthLoggedAt = -Infinity;
+  let accountGeneration = store.accountGeneration?.();
+  function syncAccount() {
+    const current = store.accountGeneration?.();
+    if (current === accountGeneration) return false;
+    accountGeneration = current;
+    generation++;
+    observationAbort?.abort();
+    frame = { sessions: [], observedAt: 0, offline: false };
+    dataAvailable = false;
+    readCandidate = nativeTarget = undefined;
+    nextNativeReadAt = 0;
+    pressed.clear();
+    utilityPresses.clear();
+    displayed.clear();
+    displayWrites.clear();
+    modes.clear();
+    motionCards.clear();
+    notices.clear();
+    requestFor.clear?.();
+    liveInput.update([], [], false);
+    resolveProject = makeProjectResolver();
+    return true;
+  }
   function controlHealth(native) {
     const reason = native.ok
       ? "ready"
@@ -508,13 +561,17 @@ export function installTravelPilot(deps) {
     }
   }
   async function poll({ localOnly = false } = {}) {
+    syncAccount();
     if (!visible.size) {
       liveInput.update([]);
       return;
     }
     try {
-      const sessions = store.sessions(8).map(withRequest),
-        focus = withRequest(store.focusedThread());
+      const recent = store.sessions(8),
+        focused = store.focusedThread();
+      if (syncAccount()) return drawAll();
+      const sessions = recent.map(withRequest),
+        focus = withRequest(focused);
       liveInput.update(
         [...sessions.map((task) => task.id), focus?.id],
         [...sessions, focus],
@@ -539,6 +596,8 @@ export function installTravelPilot(deps) {
         logger.info("Travel task data recovered");
       dataAvailable = true;
     } catch {
+      syncAccount();
+      liveInput.update([], [], false);
       if (dataAvailable) generation++;
       dataAvailable = false;
       readCandidate = undefined;
@@ -574,6 +633,7 @@ export function installTravelPilot(deps) {
       const native = await readControl("read", focus?.id || "", {
         signal: controller.signal,
       });
+      if (syncAccount()) return drawAll();
       if (gen !== generation || !dataAvailable || frame.focus?.id !== focus?.id)
         return;
       const observedAt = now();
@@ -609,6 +669,7 @@ export function installTravelPilot(deps) {
           ledger.record(current, store);
           frame.sessions = store.sessions(8).map(withRequest);
           frame.focus = withRequest(store.focusedThread());
+          if (syncAccount()) return drawAll();
           frame.request = frame.focus?.pendingRequest;
         } else if (readCandidate?.key !== key)
           readCandidate = { key, at: now() };
@@ -665,6 +726,11 @@ export function installTravelPilot(deps) {
     }, 4500).unref?.();
   }
   async function navigate(id, timing = {}) {
+    const account = accountGeneration;
+    function verifyAccount() {
+      if (syncAccount() || account !== accountGeneration)
+        throw new Error("Task account changed");
+    }
     const startedAt = monotonicNow();
     // Supersede the observation and wait only for its process to stop.
     generation++;
@@ -673,9 +739,11 @@ export function installTravelPilot(deps) {
     readCandidate = undefined;
     observationAbort?.abort();
     if (pollPromise) await pollPromise;
+    verifyAccount();
     const navigationAt = monotonicNow();
     timing.waitMs = navigationAt - startedAt;
     const opened = await readControl("navigate", id);
+    verifyAccount();
     timing.navigationMs = monotonicNow() - navigationAt;
     if (
       opened.ok === false &&
@@ -778,7 +846,13 @@ export function installTravelPilot(deps) {
       kind = payload.settings.travelUtility;
     if (utilityPresses.has(action.id) || pendingUtilities.has(action.id))
       return;
-    utilityPresses.set(action.id, { kind, threadId: frame.focus?.id });
+    const shown = displayed.get(action.id);
+    if (kind === "voice" && shown?.kind !== "voice") return;
+    utilityPresses.set(action.id, {
+      kind,
+      threadId: frame.focus?.id,
+      toggle: shown?.toggle,
+    });
     if (kind !== "dictate") return;
     if (dictation) {
       await notice(action, "BUSY");
@@ -793,7 +867,7 @@ export function installTravelPilot(deps) {
         held.active = true;
         await drawAll();
       } catch (e) {
-        logger.warn("Travel dictation failed: " + String(e));
+        logger.warn("Travel dictation failed");
         await notice(action, "OPEN TASK");
       }
     })();
@@ -806,7 +880,7 @@ export function installTravelPilot(deps) {
     try {
       await deps.endDictation();
     } catch (e) {
-      logger.warn("Travel dictation release failed: " + String(e));
+      logger.warn("Travel dictation release failed");
       await action.showAlert();
     } finally {
       dictation = undefined;
@@ -822,16 +896,23 @@ export function installTravelPilot(deps) {
       await finishDictation(action);
       return;
     }
-    if (!start || pendingUtilities.has(action.id)) return;
+    if (start?.kind !== kind || pendingUtilities.has(action.id)) return;
+    const binding = visible.get(action.id),
+      account = accountGeneration;
+    if (!binding || binding.settings.travelUtility !== kind) return;
     generation++;
     pendingUtilities.add(action.id);
-    await drawAll();
     try {
+      await drawAll();
+      if (
+        binding !== visible.get(action.id) ||
+        syncAccount() ||
+        account !== accountGeneration
+      )
+        return;
       if (kind === "voice") {
-        await deps.runWorkdeskGlobal("voice");
-        const observed = await call("globals", "current");
-        voice = observed.ok ? observed.voice : "unknown";
-        voiceAt = now();
+        const result = await voiceActions?.performToggle(start.toggle);
+        if (!result?.ok) throw new Error("Unverified Voice");
       } else {
         if (!start.threadId || start.threadId !== store.focusedThread()?.id)
           throw new Error("Target changed");
@@ -846,7 +927,7 @@ export function installTravelPilot(deps) {
           });
       }
     } catch (e) {
-      logger.warn(`Travel ${kind} failed: ${String(e)}`);
+      logger.warn("Travel utility failed");
       await notice(action, kind === "voice" ? "CHECK CODEX" : "OPEN TASK");
       await action.showAlert();
     } finally {
@@ -859,6 +940,7 @@ export function installTravelPilot(deps) {
     }
   }
   async function down(event) {
+    if (syncAccount()) return poll({ localOnly: true });
     const { action, payload } = event,
       settings = payload.settings;
     if (settings.travelUtility) return utilityDown(event);
@@ -873,7 +955,7 @@ export function installTravelPilot(deps) {
     }
     if (busy) return;
     const view = displayed.get(action.id);
-    if (!view || view.command.operation === "none") {
+    if (!view?.command || view.command.operation === "none") {
       await notice(action, "SELECT TASK");
       return;
     }
@@ -891,11 +973,17 @@ export function installTravelPilot(deps) {
   async function up(event) {
     const { action, payload } = event,
       settings = payload.settings;
+    if (syncAccount() && settings.travelUtility !== "dictate")
+      return poll({ localOnly: true });
     if (settings.travelUtility) return utilityUp(event);
     if (!settings.travelRole) return;
     const start = pressed.get(action.id);
     pressed.delete(action.id);
     if (!start || busy) return;
+    if (!displayed.get(action.id)?.command) {
+      await notice(action, "CHECK TASK");
+      return;
+    }
     const pair = currentPair(),
       current = {
         ...pair,
@@ -935,7 +1023,7 @@ export function installTravelPilot(deps) {
         );
       } else if (start.command.operation === "refresh") store.invalidate();
     } catch (error) {
-      logger.warn(`Travel pilot action cancelled: ${String(error)}`);
+      logger.warn("Travel pilot action cancelled");
       await notice(action, "CHECK TASK");
       await action.showAlert();
     } finally {
@@ -960,7 +1048,7 @@ export function installTravelPilot(deps) {
             )
           ) {
             await event.action.setSettings(settings);
-            logger.info(`Travel pilot migrated settings: ${event.action.id}`);
+            logger.info("Travel pilot migrated settings");
           }
           event = { ...event, payload: { ...event.payload, settings } };
         }
@@ -980,13 +1068,13 @@ export function installTravelPilot(deps) {
     };
     wrapHandler(owner, "onWillAppear", async (e) => {
       await draw(e.action, e.payload.settings);
-      logger.info(
-        `Travel pilot ready: ${e.payload.settings.travelRole || "task " + e.payload.settings.slot}`,
-      );
+      logger.info("Travel pilot ready");
       void poll();
     });
     wrapHandler(owner, "onDidReceiveSettings", async (e) => {
       pressed.delete(e.action.id);
+      utilityPresses.delete(e.action.id);
+      displayed.delete(e.action.id);
       await draw(e.action, e.payload.settings);
       void poll();
     });
@@ -998,6 +1086,7 @@ export function installTravelPilot(deps) {
       if (!visible.size) liveInput.update([]);
       motionCards.delete(e.action.id);
       pressed.delete(e.action.id);
+      displayWrites.delete(e.action.id);
       displayed.delete(e.action.id);
       notices.delete(e.action.id);
       utilityPresses.delete(e.action.id);
@@ -1016,7 +1105,7 @@ export function installTravelPilot(deps) {
       animationTimer = setInterval(
         () =>
           void animate().catch((e) =>
-            logger.warn("Travel animation frame failed: " + String(e)),
+            logger.warn("Travel animation frame failed"),
           ),
         MOTION_INTERVAL_MS,
       );
@@ -1039,13 +1128,16 @@ export function installTravelPilot(deps) {
           id: dictation.actionId,
           showAlert: async () => {},
         });
+      displayed.clear();
+      displayWrites.clear();
       visible.clear();
       motionCards.clear();
     },
     poll,
     animate,
-    setVoiceObserver(observer) {
+    setVoiceObserver(observer, controls) {
       voiceObserver = observer;
+      voiceActions = controls;
     },
     // Dependency-injected controller supports deterministic event tests.
     presentation() {
@@ -1057,7 +1149,13 @@ export function installTravelPilot(deps) {
       };
     },
     inspect() {
-      return { frame, visible: visible.size, pressed: pressed.size };
+      syncAccount();
+      return {
+        frame,
+        visible: visible.size,
+        pressed: pressed.size,
+        accountGeneration,
+      };
     },
   };
 }

@@ -112,10 +112,9 @@ export class ModelAction extends SingletonAction<ModelSettings> {
     };
     const confirmation = confirmModel(current, snapshot.options);
     if (!confirmation.option) {
-      streamDeck.logger.warn(
-        `Ignored unavailable model ${current.selected || "(none)"}`,
-      );
-      await actionInstance.showAlert();
+      streamDeck.logger.warn("Ignored unsupported model selection");
+      if (actionInstance.isKey() || actionInstance.isDial())
+        await actionInstance.showAlert();
       return;
     }
 
@@ -148,17 +147,15 @@ export class ModelAction extends SingletonAction<ModelSettings> {
       );
       streamDeck.logger.info(`Applied model ${option.slug}`);
     } catch (error) {
-      streamDeck.logger.error(
-        `Failed to apply model ${confirmation.option.slug}`,
-        error,
-      );
+      streamDeck.logger.error("Could not apply model selection");
       if (actionInstance.isDial()) {
         await renderFeedback(
           actionInstance,
           dialFailureFeedback(pickerFailureLabel(error)),
         );
       }
-      await actionInstance.showAlert();
+      if (actionInstance.isKey() || actionInstance.isDial())
+        await actionInstance.showAlert();
     }
   }
 

@@ -60,7 +60,6 @@ export function installPlusV2(deps) {
     renderFeedback,
     svgDataUrl,
     lightRequest,
-    runWorkdeskGlobal,
     executeCommand,
     commands,
     openThread,
@@ -69,7 +68,7 @@ export function installPlusV2(deps) {
     logger,
   } = deps;
   const visible = new Map(),
-    presses = new Map(),
+    pendingTouches = new Set(),
     displayed = new Map(),
     notices = new Map();
   let light = [undefined, undefined],
@@ -97,24 +96,31 @@ export function installPlusV2(deps) {
   }
   async function draw(a, s, register = true, refreshControls = true) {
     if (!ours(a, s)) return;
+    if (stopped) return;
     if (register) visible.set(a.id, { a, s });
-    else if (!visible.has(a.id)) return;
-    const notice = notices.get(a.id);
-    if (notice?.until < Date.now()) notices.delete(a.id);
-    const pair = refreshControls
-        ? pairNow()
-        : (displayed.get(a.id)?.pair ?? pairNow()),
-      m = travelPilot.presentation();
-    if (refreshControls)
-      displayed.set(a.id, {
-        pair,
+    const binding = visible.get(a.id);
+    if (!binding || binding.s !== s) return;
+    if (notices.get(a.id)?.until < Date.now()) notices.delete(a.id);
+    // A paint can fail, be overtaken, or finish after a page switch. A touch
+    // must correspond to this binding's most recent completed feedback.
+    const paint = (binding.paint = Symbol());
+    displayed.delete(a.id);
+    const m = travelPilot.presentation();
+    if (refreshControls) {
+      binding.view = {
+        pair: pairNow(),
+        accountGeneration: travelPilot.inspect().accountGeneration,
         at: Date.now(),
         threadId: store.focusedThread()?.id,
+        toggle: travelVoice?.captureToggle?.(m.voice),
         voiceActions: {
           left: travelVoice?.captureAction("mic"),
           right: travelVoice?.captureAction("sound"),
         },
-      });
+      };
+    }
+    const view = binding.view;
+    const pair = view?.pair ?? pairNow();
     await renderFeedback(a, {
       "full-canvas": svgDataUrl(
         stripSvg(s.column, {
@@ -133,6 +139,13 @@ export function installPlusV2(deps) {
         }),
       ),
     });
+    if (
+      binding === visible.get(a.id) &&
+      binding.paint === paint &&
+      view &&
+      !notices.has(a.id)
+    )
+      displayed.set(a.id, view);
   }
   async function drawAll(refreshControls = true) {
     await Promise.all(
@@ -201,7 +214,7 @@ export function installPlusV2(deps) {
       }
       await drawAll();
     })()
-      .catch((e) => logger.warn("Plus v2 refresh failed: " + String(e)))
+      .catch(() => logger.warn("Plus v2 refresh failed"))
       .finally(() => {
         polling = undefined;
       });
@@ -220,9 +233,7 @@ export function installPlusV2(deps) {
   }
   async function noticeAction(a, label, e) {
     warning(a.id, label);
-    if (e) {
-      logger.warn("Plus v2: " + String(e));
-    }
+    if (e) logger.warn("Plus control unavailable");
     await drawAll();
   }
   function enqueue(a, fn) {
@@ -248,10 +259,16 @@ export function installPlusV2(deps) {
       return noticeAction(e.action, "Select a task");
     if (Date.now() - shown.at > 5500 || !sameContext(shown.pair, pair, side))
       return noticeAction(e.action, "Task changed");
-    if (cmd.hold && !e.payload.hold)
-      return noticeAction(e.action, "Hold to allow");
-    if (cmd.operation === "native") {
-      const result = await codexNative(
+    // TouchTap has no press-start witness. Both halves of a decision strip
+    // open the exact task. Only the mobile keys can latch a decision to a hold.
+    if (pair.kind === "approval" || pair.kind === "plan") {
+      if (!pair.threadId || pair.threadId !== store.focusedThread()?.id)
+        return noticeAction(e.action, "Task changed");
+      await openThread(pair.threadId);
+    } else if (cmd.operation === "native") {
+      // A hold meant for an old decision must never stop newly resumed work.
+      if (cmd.action !== "interrupt" || e.payload.hold) return;
+      const result = await (deps.nativeCall ?? codexNative)(
         "act",
         pair.threadId,
         cmd.action,
@@ -272,14 +289,32 @@ export function installPlusV2(deps) {
     const side = touchSide(e.payload);
     if (!side) return;
     const s = e.payload.settings,
+      binding = visible.get(e.action.id),
       shown = displayed.get(e.action.id);
+    if (
+      !binding ||
+      !shown ||
+      binding.s.column !== s.column ||
+      binding.s.plusPage !== s.plusPage ||
+      pendingTouches.has(binding)
+    )
+      return;
     if (s.column === 3) {
       return navigate(e);
     }
     if (s.plusPage === "more" && s.column !== 2) return;
+    pendingTouches.add(binding);
     return enqueue(e.action, async () => {
+      const age = Date.now() - shown.at;
+      if (
+        visible.get(e.action.id) !== binding ||
+        shown !== displayed.get(e.action.id) ||
+        age < 0 ||
+        age > 5500 ||
+        shown.accountGeneration !== travelPilot.inspect().accountGeneration
+      )
+        return;
       if (s.column === 2) {
-        if (!visible.has(e.action.id)) return;
         if (s.plusPage === "more") {
           const id = shown?.threadId;
           if (
@@ -298,9 +333,10 @@ export function installPlusV2(deps) {
           );
           if (!result?.ok) throw Error(result?.reason || "Check Voice");
         }
-      } else if (s.column === 0 && side === "left")
-        await runWorkdeskGlobal("voice");
-      else if (s.column === 0) {
+      } else if (s.column === 0 && side === "left") {
+        const result = await travelVoice?.performToggle(shown.toggle);
+        if (!result?.ok) return noticeAction(e.action, "Check Voice in Codex");
+      } else if (s.column === 0) {
         if (dictating) await finishDictation();
         else {
           const id = store.focusedThread()?.id;
@@ -314,7 +350,10 @@ export function installPlusV2(deps) {
             dictationStart = undefined;
           }
           dictationTimer = setTimeout(
-            () => void finishDictation().catch((e) => logger.warn(String(e))),
+            () =>
+              void finishDictation().catch(() =>
+                logger.warn("Dictation release failed"),
+              ),
             60000,
           );
           dictationTimer.unref?.();
@@ -323,7 +362,7 @@ export function installPlusV2(deps) {
 
       await travelPilot.poll();
       await drawAll();
-    });
+    }).finally(() => pendingTouches.delete(binding));
   }
   async function dialResult(e, operation) {
     const result = await operation;
@@ -399,15 +438,13 @@ export function installPlusV2(deps) {
   wrap("onWillAppear", async (e) => {
     attachVoice(e);
     await draw(e.action, e.payload.settings);
-    logger.info(
-      `Plus v2 visible: ${e.payload.settings.plusPage} ${e.payload.settings.meetingControl ?? e.payload.settings.column}`,
-    );
+    logger.info("Plus strip visible");
     void poll();
   });
   wrap("onDidReceiveSettings", async (e) => {
     dials.cancel(e.action.id);
     attachVoice(e);
-    presses.delete(e.action.id);
+    displayed.delete(e.action.id);
     await draw(e.action, e.payload.settings);
     void poll();
   });
@@ -420,7 +457,6 @@ export function installPlusV2(deps) {
     travelVoice?.detach(e.action.id);
     const prior = visible.get(e.action.id);
     const was = visible.delete(e.action.id);
-    presses.delete(e.action.id);
     displayed.delete(e.action.id);
     notices.delete(e.action.id);
     if (was) {
@@ -436,7 +472,9 @@ export function installPlusV2(deps) {
     if (travelPilot.presentation().voice === "active")
       for (const { a, s } of visible.values())
         if (a.isDial() && s.plusPage === "tasks" && s.column === 0)
-          void draw(a, s, false);
+          void draw(a, s, false).catch(() =>
+            logger.warn("Voice display unavailable"),
+          );
   }, 300);
   animation.unref?.();
   return {
@@ -451,6 +489,7 @@ export function installPlusV2(deps) {
       void finishDictation();
       for (const id of visible.keys()) travelVoice?.detach(id);
       visible.clear();
+      displayed.clear();
     },
     inspect: () => ({
       desktopVisible: [...visible.values()].some((v) => v.a.isDial()),

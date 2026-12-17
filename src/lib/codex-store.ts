@@ -9,6 +9,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createCodexReadResolver } from "../custom/codex-read-state.mjs";
 import type {
   AgentSnapshot,
   ContextSnapshot,
@@ -56,6 +57,9 @@ export {
   activeDesktopThreadId,
   parseActiveDesktopThreadId,
 } from "./desktop-active.js";
+
+type ThreadAccount =
+  { owner: string; userId: string; accountId: string } | "legacy" | undefined;
 
 interface ThreadRow {
   id: string;
@@ -202,6 +206,9 @@ function sameFile(
 export class CodexStore {
   readonly codexHome: string;
   readonly databasePath: string;
+  readonly resolveReadState: ReturnType<typeof createCodexReadResolver>;
+  #account: ThreadAccount;
+  #accountGeneration = 0;
   readonly #acknowledged = new Map<string, number>();
   #database: DatabaseSync | undefined;
   #hasTaskName = false;
@@ -269,6 +276,9 @@ export class CodexStore {
     this.codexHome = options.codexHome ?? resolveCodexHome();
     this.databasePath =
       options.databasePath ?? resolveStateDatabase(this.codexHome);
+    this.resolveReadState = createCodexReadResolver(
+      join(this.codexHome, ".codex-global-state.json"),
+    );
     this.#activeThreadId = options.activeThreadId ?? activeDesktopThreadId;
     this.#liveComposerReader =
       options.liveComposerReader ?? readLiveComposerState;
@@ -287,6 +297,51 @@ export class CodexStore {
     this.#acknowledged.set(threadId, at);
     this.#cache = undefined;
     this.#focusedProjectionCache = undefined;
+  }
+
+  /** A monotonic local generation keeps identifiers out of display state. */
+  accountGeneration(): number {
+    const next = this.resolveReadState.currentOwner();
+    if (!this.#accountGeneration || this.#account !== next) {
+      // Global settings can change without changing accounts.
+      const key = (v: ThreadAccount) => (v === "legacy" ? v : v?.owner);
+      if (key(this.#account) !== key(next) || !this.#accountGeneration) {
+        if (this.#accountGeneration) {
+          this.close();
+          this.invalidate();
+          this.#activeDesktopCache = undefined;
+          this.#lastComposerRead = this.#liveComposerCache = undefined;
+          this.#liveComposerUnavailable = true;
+          this.#liveComposerUnavailableReason = "no-focus";
+          this.#contextCache = this.#usageCache = this.#modelCache = undefined;
+          this.#rolloutCache.clear();
+          this.#recentRolloutPaths.clear();
+          this.#focusedRolloutPath = undefined;
+          this.#acknowledged.clear();
+        }
+        this.#accountGeneration++;
+      }
+      this.#account = next;
+    }
+    return this.#accountGeneration;
+  }
+
+  #threadAccess() {
+    this.accountGeneration();
+    const account = this.#account;
+    if (!account) return;
+    const db = this.#open();
+    const user = this.#threadColumns.has("creator_user_id");
+    const workspace = this.#threadColumns.has("creator_account_id");
+    // Never infer ownership for a legacy schema when Codex has account markers.
+    if (!user && !workspace && account === "legacy")
+      return { db, sql: "", params: [] as string[] };
+    if (!user || !workspace || account === "legacy") return;
+    return {
+      db,
+      sql: "AND t.creator_user_id COLLATE BINARY = ? AND t.creator_account_id COLLATE BINARY = ?",
+      params: [account.userId, account.accountId],
+    };
   }
 
   #projectThreadRow(row: ThreadRow, now: number): AgentSnapshot {
@@ -368,11 +423,13 @@ export class CodexStore {
     maxAgeMs = 14 * 24 * 60 * 60 * 1000,
   ): AgentSnapshot[] {
     const now = Date.now();
+    const access = this.#threadAccess();
+    if (!access) return [];
     if (this.#cache && now - this.#cache.at < STORE_CACHE_MS) {
       return this.#cache.snapshots.slice(0, limit);
     }
 
-    const database = this.#open();
+    const database = access.db;
     const cutoff = now - maxAgeMs;
     // An archive-only index can make this synchronous query sort every
     // matching row. Hint that many rows are visible so SQLite can walk a
@@ -384,7 +441,7 @@ export class CodexStore {
            t.reasoning_effort, t.model, e.status AS spawn_status
          FROM threads t
          LEFT JOIN thread_spawn_edges e ON e.child_thread_id = t.id
-         WHERE likely(t.archived = 0)
+         WHERE likely(t.archived = 0) ${access.sql}
            ${this.#threadColumns.has("thread_source") ? "AND (t.thread_source IS NULL OR t.thread_source <> 'guardian_review')" : ""}
            ${this.#threadColumns.has("source") ? `AND COALESCE(t.source, '') NOT LIKE '%"subagent"%'` : ""}
            AND (t.preview <> '' ${this.#hasTaskName ? "OR COALESCE(t.name, '') <> ''" : ""})
@@ -392,7 +449,7 @@ export class CodexStore {
          ORDER BY t.recency_at_ms DESC
          LIMIT 12`,
       )
-      .all(cutoff) as unknown as ThreadRow[];
+      .all(...access.params, cutoff) as unknown as ThreadRow[];
 
     const persistedSnapshots = rows.map((row) =>
       this.#projectThreadRow(row, now),
@@ -417,6 +474,8 @@ export class CodexStore {
 
   focusedThread(): AgentSnapshot | undefined {
     const now = Date.now();
+    const access = this.#threadAccess();
+    if (!access) return;
     const activeId = this.#focusedThreadId(now);
     if (!activeId) return undefined;
     if (
@@ -426,17 +485,17 @@ export class CodexStore {
     ) {
       return this.#focusedProjectionCache.snapshot;
     }
-    const row = this.#open()
+    const row = access.db
       .prepare(
         `SELECT
            t.id, t.rollout_path, t.cwd, ${this.#hasTaskName ? "COALESCE(NULLIF(t.name, ''), t.title)" : "t.title"} AS title, t.preview, t.recency_at_ms,
            t.reasoning_effort, t.model, e.status AS spawn_status
          FROM threads t
          LEFT JOIN thread_spawn_edges e ON e.child_thread_id = t.id
-         WHERE t.archived = 0 AND t.id = ?
+         WHERE t.archived = 0 AND t.id = ? ${access.sql}
          LIMIT 1`,
       )
-      .get(activeId) as unknown as ThreadRow | undefined;
+      .get(activeId, ...access.params) as unknown as ThreadRow | undefined;
     const persisted = row ? this.#projectThreadRow(row, now) : undefined;
     const snapshot = persisted
       ? applyFocusedLiveInput(
@@ -456,6 +515,7 @@ export class CodexStore {
   }
 
   liveComposerState(): LiveComposerState | undefined {
+    this.accountGeneration();
     return this.#liveComposerUnavailable
       ? undefined
       : this.#liveComposerCache?.state;
@@ -494,7 +554,7 @@ export class CodexStore {
     // The cheap projection decides whether an observation is due; a real
     // read below still resolves the focused thread fresh.
     const now = Date.now();
-    const threadId = this.#focusedThreadId(now);
+    const threadId = this.focusedThread()?.id;
     if (!threadId) {
       this.#liveComposerUnavailable = true;
       this.#liveComposerUnavailableReason = "no-focus";
@@ -509,7 +569,9 @@ export class CodexStore {
     )
       return;
     const readOnce = async (): Promise<void> => {
-      const requestedThreadId = this.#resolveFocusedThreadId();
+      const accountGeneration = this.accountGeneration();
+      this.#resolveFocusedThreadId();
+      const requestedThreadId = this.focusedThread()?.id;
       if (!requestedThreadId) {
         this.#liveComposerUnavailable = true;
         this.#liveComposerUnavailableReason = "no-focus";
@@ -520,17 +582,20 @@ export class CodexStore {
       try {
         state = await this.#liveComposerReader(requestedThreadId);
       } catch (error) {
+        if (this.accountGeneration() !== accountGeneration) return;
         this.#liveComposerUnavailable = true;
         this.#liveComposerUnavailableReason =
           availabilityReasonFromError(error);
         throw error;
       } finally {
         // Failed observations also count toward the retry cadence.
-        this.#lastComposerRead = {
-          at: Date.now(),
-          threadId: requestedThreadId,
-        };
+        if (accountGeneration === this.#accountGeneration)
+          this.#lastComposerRead = {
+            at: Date.now(),
+            threadId: requestedThreadId,
+          };
       }
+      if (this.accountGeneration() !== accountGeneration) return;
       if (state && state.conversationId === requestedThreadId) {
         this.#setLiveComposer(state);
       } else {
@@ -592,9 +657,12 @@ export class CodexStore {
   }
 
   sessions(limit = 8): SessionSnapshot[] {
+    const accountGeneration = this.accountGeneration();
     const threads = this.recentThreads(limit);
     const activeId = this.focusedThread()?.id;
-    return projectSessions(threads, activeId);
+    return this.#accountGeneration === accountGeneration
+      ? projectSessions(threads, activeId)
+      : [];
   }
 
   contextAvailability(): Availability<ContextSnapshot> {
@@ -710,6 +778,8 @@ export class CodexStore {
    * the tick can kick this without awaiting it.
    */
   async usageSnapshot(): Promise<UsageSnapshot | undefined> {
+    const accountGeneration = this.accountGeneration();
+    if (!this.#account) return;
     const now = Date.now();
     if (this.#usageCache && now - this.#usageCache.at < USAGE_CACHE_MS) {
       return this.#usageCache.snapshot;
@@ -734,6 +804,7 @@ export class CodexStore {
           // The fetch reason is the useful one; a fallback failure adds nothing.
         }
       }
+      if (this.accountGeneration() !== accountGeneration) return;
       this.#usageCache = {
         at: Date.now(),
         ...(snapshot ? { snapshot } : { reason }),
@@ -751,11 +822,12 @@ export class CodexStore {
    * never shown as current.
    */
   usageSnapshotCached(): UsageSnapshot | undefined {
+    this.accountGeneration();
     return this.#usageCache?.snapshot;
   }
 
   usageAvailabilityCached(): Availability<UsageSnapshot> {
-    const snapshot = this.#usageCache?.snapshot;
+    const snapshot = this.usageSnapshotCached();
     return snapshot
       ? ready(snapshot, snapshot.observedAt)
       : unavailable(
@@ -776,7 +848,7 @@ export class CodexStore {
         database.prepare("PRAGMA table_info(threads)").all() as unknown as {
           name: string;
         }[]
-      ).map((column) => column.name),
+      ).map((column) => column.name.toLowerCase()),
     );
     this.#hasTaskName = this.#threadColumns.has("name");
     this.#database = database;

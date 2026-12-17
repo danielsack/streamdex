@@ -1,13 +1,11 @@
 import { spawn } from "node:child_process";
-import { accessSync, chmodSync, constants } from "node:fs";
+import { prepareHelper } from "./helper-integrity.js";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BoundedTextBuffer, terminateAndReap } from "./bounded-process.js";
 
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const executable =
-  process.env["CODEX_UI_CONTROL"] ??
-  resolve(pluginRoot, "bin", "codex-ui-control");
+const executable = resolve(pluginRoot, "bin", "codex-ui-control");
 
 export interface LivePickerState {
   model?: string;
@@ -68,17 +66,6 @@ function isNativeFailureCode(value: unknown): value is NativeFailureCode {
   ].includes(value as NativeFailureCode);
 }
 
-function ensureNativeHelperExecutable(executablePath: string): void {
-  try {
-    accessSync(executablePath, constants.X_OK);
-  } catch {
-    // Elgato's .streamDeckPlugin packer stores bundled binaries as 0644.
-    // Repair the installed copy before spawning it instead of requiring a
-    // manual chmod after every fresh install or update.
-    chmodSync(executablePath, 0o755);
-  }
-}
-
 function invoke(
   action:
     | "workdesk-global"
@@ -99,7 +86,9 @@ function invoke(
   spawnProcess: typeof spawn = spawn,
 ): Promise<NativeControlResult> {
   return new Promise((resolvePromise, reject) => {
-    if (spawnProcess === spawn) ensureNativeHelperExecutable(executablePath);
+    // Only the isolated process fixture supplies an alternate executable.
+    if (spawnProcess === spawn && executablePath !== executable)
+      prepareHelper(executablePath);
     const args = [
       action,
       ...(requested !== undefined || threadId ? [requested ?? ""] : []),
@@ -205,9 +194,7 @@ function invoke(
       }
       settle(
         new NativeControlError(
-          result?.message ||
-            stderr.text().trim() ||
-            `Live Codex picker control exited with ${exitCode ?? "unknown status"}`,
+          `Live Codex picker control exited with ${exitCode ?? "unknown status"}`,
           result?.reasonCode,
         ),
       );

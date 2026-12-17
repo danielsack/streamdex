@@ -288,7 +288,6 @@
         }
         label(ctx, headings[i], i * 400 + 200, 38, 24, "#BFC6D1", 400);
         labels[i].forEach((s, j) => {
-          if (i === 3 && j === 1) return;
           const on =
             demo.page === "tasks" && i === 2 && demo.voice
               ? j === 0
@@ -298,13 +297,15 @@
           label(
             ctx,
             s,
-            i * 400 + (i === 3 ? 200 : 100 + j * 200),
+            i * 400 + (labels[i].length === 1 ? 200 : 100 + j * 200),
             136,
             27,
             on === undefined
               ? i === 3
                 ? "#8BC9F4"
-                : "#F4F4F1"
+                : i === 1 && labels[i].length === 1
+                  ? "#F1C56D"
+                  : "#F4F4F1"
               : on
                 ? "#69E4A6"
                 : "#F47F8C",

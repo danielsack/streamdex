@@ -2,6 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <meta
@@ -24,8 +29,8 @@
         <p class="eyebrow">A LITTLE LESS WINDOW SWITCHING</p>
         <h1>Keep the work in view.</h1>
         <p>
-          A personal experiment in ways of working with agentic workflows.
-          Eight tasks. Controls that follow the conversation.
+          A personal experiment in ways of working with agentic workflows. Eight
+          tasks. Controls that follow the conversation.
         </p>
       </div>
       <section
@@ -53,8 +58,8 @@
             <button data-scenario="input">
               <span class="dot amber"></span
               ><span
-                >Something needs you<small
-                  >Open the question, then respond in the app.</small
+                >Review a request<small
+                  >Open the chat on the Plus. Decide in Codex.</small
                 ></span
               ></button
             ><button data-scenario="ready">
@@ -87,7 +92,7 @@
               Select any task on the device or below.
             </p>
           </div>
-          <div id="app-card" class="app-card">
+          <div id="app-card" class="app-card" aria-live="polite">
             <span class="eyebrow">SIMULATED CODEX VIEW</span>
             <p id="app-message">
               No app is connected. All tasks and interactions are fictional.
@@ -153,7 +158,7 @@
             kind="captions"
             srclang="en"
             label="English"
-            src="../assets/hero-captions.vtt"
+            data-src="../assets/hero-captions.vtt"
           />
           Your browser does not support video.
           <a href="../assets/streamdex-hero.mp4">Download the film</a>.
@@ -167,7 +172,7 @@
     </main>
     <footer>
       <span
-        >Streamdex experiment · MIT · Built on Todd Dailey’s
+        >Streamdex experiment · MIT · Built on Todd Dailey's
         streamdeckcodex</span
       ><a href="https://github.com/danielsack/streamdex">Setup and source ↗</a>
     </footer>

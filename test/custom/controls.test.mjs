@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import {
+  statSync,
+  symlinkSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -132,6 +139,11 @@ test("read acknowledgement survives restart without marking a newer response see
       a.record({ ...baseTask, status: "unread", completedAt: 1500 }, store),
       true,
     );
+    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.equal(statSync(p).mode & 0o777, 0o600);
+    const link = join(dir, "linked.json");
+    symlinkSync(p, link);
+    assert.equal(createReadLedger(link, logger).restore(store), 0);
     const b = createReadLedger(p);
     assert.equal(b.restore(store), 1);
     assert.equal(b.seenAt("task-a"), 1500);
@@ -347,4 +359,115 @@ test("offline configured lights never fall back to reasoning", async () => {
   } finally {
     p.stop();
   }
+});
+
+function stripFixture(t, kind = "approval", column = 1) {
+  const events = [],
+    workdesk = {},
+    frame = {
+      focus: baseTask,
+      sessions: [baseTask],
+      observedAt: Date.now(),
+      native: {
+        ok: true,
+        threadId: baseTask.id,
+        windowId: "window-a",
+        kind,
+        choices: [
+          { action: kind === "plan" ? "start" : "allow", token: "request-a" },
+          { action: "deny", token: "request-b" },
+        ],
+      },
+    },
+    action = { id: "dial", isDial: () => true, isKey: () => false },
+    settings = { plusV2: true, column, plusPage: "tasks" };
+  const proof = { token: "voice-a" };
+  const state = { frame, accountGeneration: 0, images: [], events };
+  const plus = installPlusV2({
+    workdesk,
+    logger,
+    lightCount: 1,
+    travelPilot: {
+      inspect: () => state,
+      presentation: () => ({ voice: "off" }),
+      poll: async () => {},
+    },
+    travelVoice: {
+      controller: { view: () => ({}) },
+      captureAction() {},
+      detach() {},
+      captureToggle: () => proof,
+      performToggle: async (shot) => {
+        events.push(shot);
+        return { ok: true };
+      },
+    },
+    store: { focusedThread: () => baseTask },
+    renderFeedback: async (a, feedback) => {
+      state.images.push(feedback["full-canvas"]);
+      await state.paint?.();
+    },
+    svgDataUrl: (s) => s,
+    openThread: async (id) => events.push(id),
+    nativeCall: async (...args) => {
+      events.push(args);
+      return { ok: true };
+    },
+    readAudio: async () => {},
+    lightRequest: async () => {},
+  });
+  t.after(() => plus.stop());
+  return Object.assign(state, {
+    proof,
+    draw: () => workdesk.draw(action, settings),
+    touch: (x = 40, hold = true) =>
+      workdesk.onTouchTap({
+        action,
+        payload: { settings, tapPos: [x, 65], hold },
+      }),
+    hide: () => workdesk.onWillDisappear({ action, payload: { settings } }),
+  });
+}
+
+test("Plus approval and plan gestures only open the exact chat for review", async (t) => {
+  for (const kind of ["approval", "plan"]) {
+    const f = stripFixture(t, kind);
+    await f.draw();
+    assert.match(
+      f.images.at(-1),
+      kind === "approval" ? /Review request/ : /Review plan/,
+    );
+    assert.doesNotMatch(f.images.at(-1), /Hold allow|Hold start|Deny/i);
+    await f.touch(40);
+    await f.touch(145, false);
+    assert.deepEqual(f.events, [baseTask.id, baseTask.id]);
+    f.frame.native.choices[0].token = "replaced";
+    await f.touch();
+    assert.deepEqual(f.events, [baseTask.id, baseTask.id]);
+  }
+});
+test("Plus never dispatches from delayed, failed, or disconnected feedback", async (t) => {
+  const f = stripFixture(t);
+  await f.draw();
+  const gate = Promise.withResolvers();
+  f.paint = () => gate.promise;
+  const delayed = f.draw();
+  await f.touch();
+  gate.reject(new Error("display unavailable"));
+  await assert.rejects(delayed);
+  await f.touch();
+  f.paint = undefined;
+  await f.draw();
+  const queued = f.touch();
+  await f.hide();
+  await queued;
+  assert.deepEqual(f.events, []);
+});
+test("Plus Voice retains the displayed proof and rejects an old account", async (t) => {
+  const f = stripFixture(t, "idle", 0);
+  await f.draw();
+  await f.touch(40, false);
+  f.accountGeneration++;
+  await f.touch(40, false);
+  assert.deepEqual(f.events, [f.proof]);
 });
