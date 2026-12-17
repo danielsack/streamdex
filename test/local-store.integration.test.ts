@@ -185,6 +185,66 @@ describe("local Codex state integration", () => {
     }
   });
 
+  it("finds the newest visible tasks without sorting the whole unarchived list", () => {
+    const root = mkdtempSync(join(tmpdir(), "streamdeck-recent-tasks-"));
+    const databasePath = join(root, "state.sqlite");
+    const rollout = join(root, "sample.jsonl");
+    writeFileSync(rollout, "");
+    const db = new DatabaseSync(databasePath);
+    const store = new CodexStore({
+      codexHome: root,
+      databasePath,
+      activeThreadId: () => undefined,
+    });
+    try {
+      db.exec(`CREATE TABLE threads (
+        id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT,
+        preview TEXT, recency_at_ms INTEGER, reasoning_effort TEXT, model TEXT,
+        archived INTEGER, name TEXT, source TEXT, thread_source TEXT
+      );
+      CREATE TABLE thread_spawn_edges (child_thread_id TEXT PRIMARY KEY, status TEXT);
+      CREATE INDEX by_archive ON threads(archived);
+      CREATE INDEX by_recency ON threads(recency_at_ms DESC, id DESC);`);
+      db.prepare(
+        `WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100)
+        INSERT INTO threads (id, rollout_path, cwd, title, preview, recency_at_ms, archived)
+        SELECT 'task-' || n, ?, '/workspace', 'Draft', 'Preview', ? - n, 0 FROM seq`,
+      ).run(rollout, Date.now());
+      db.exec(`
+        UPDATE threads SET archived=1 WHERE id='task-1';
+        UPDATE threads SET thread_source='guardian_review' WHERE id='task-2';
+        UPDATE threads SET source='"subagent"' WHERE id='task-3';
+        UPDATE threads SET preview='' WHERE id IN ('task-4','task-5');
+        UPDATE threads SET name='Named task' WHERE id='task-5';
+      `);
+      const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+      try {
+        const tasks = store.recentThreads(12);
+        expect(tasks.map((t) => t.id)).toEqual(
+          Array.from({ length: 12 }, (_, i) => `task-${i + 5}`),
+        );
+        expect(tasks[0]?.title).toBe("Named task");
+        const query = prepare.mock.calls.find(([sql]) =>
+          sql.includes("ORDER BY"),
+        )?.[0];
+        expect(query).toBeDefined();
+        const plan = db
+          .prepare(`EXPLAIN QUERY PLAN ${query}`)
+          .all(0)
+          .map((row) => row.detail)
+          .join(" ");
+        expect(plan).toContain("by_recency");
+        expect(plan).not.toContain("TEMP B-TREE");
+      } finally {
+        prepare.mockRestore();
+      }
+    } finally {
+      store.close();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("projects the exact focused row outside the 12-row list and fails closed for archived or missing rows", async () => {
     const root = mkdtempSync(join(tmpdir(), "streamdeck-focused-row-"));
     const databasePath = join(root, "state.sqlite");

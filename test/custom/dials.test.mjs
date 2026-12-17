@@ -274,6 +274,55 @@ test("installed controller path changes hardware while Codex observation is bloc
   p.stop();
 });
 
+test("Plus alone refreshes on reconnect and reuses the task observer between page changes", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  let observations = 0,
+    renders = 0;
+  const workdesk = {};
+  const plus = installPlusV2({
+    workdesk,
+    lightCount: 1,
+    travelPilot: {
+      inspect: () => ({ frame: { sessions: [] } }),
+      presentation: () => ({}),
+      poll: async () => {
+        observations++;
+      },
+    },
+    store: { focusedThread: () => undefined },
+    renderFeedback: async () => {
+      renders++;
+    },
+    svgDataUrl: (x) => x,
+    lightRequest: async () => ({ on: 1, brightness: 20, temperature: 220 }),
+    readAudio: async () => ({ volume: 50, muted: false }),
+    logger: { info() {}, warn() {} },
+  });
+  t.after(() => plus.stop());
+  const action = { id: "strip", isDial: () => true };
+  const event = {
+    action,
+    payload: { settings: { plusV2: true, plusPage: "tasks", column: 1 } },
+  };
+  await workdesk.onWillAppear(event);
+  await flush();
+  assert.equal(observations, 1);
+  const initial = renders;
+  t.mock.timers.tick(1500);
+  await flush();
+  assert.ok(renders > initial);
+  assert.equal(observations, 1);
+  await workdesk.onWillDisappear(event);
+  await workdesk.onWillAppear(event);
+  await flush();
+  assert.equal(observations, 2);
+  event.payload.settings.plusPage = "more";
+  await workdesk.onDidReceiveSettings(event);
+  await flush();
+  assert.equal(observations, 3);
+});
+
 test("hardware redraw cannot renew an expired task-control confirmation", async (t) => {
   let clock = 1000,
     actions = 0;

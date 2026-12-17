@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate as flush } from "node:timers/promises";
 import {
   createVoiceController,
+  installTravelVoice,
   voiceSvg,
 } from "../../src/custom/travel-voice.mjs";
 
@@ -66,4 +68,58 @@ test("inactive Voice restores Quick chat and New task; enabled and muted colors 
     }),
     /#69E4A6/,
   );
+});
+
+test("Voice shares an idle timer but refreshes on toggles, active sessions and direct actions", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let now = 10000,
+    active = false,
+    reads = 0;
+  const launched = [];
+  const voice = installTravelVoice({
+    workdesk: {},
+    now: () => now,
+    runWorkdeskGlobal: async (command) => launched.push(command),
+    call: async (command) => {
+      assert.equal(command, "read");
+      reads++;
+      return { ok: true, active, observedAt: now, controls: [] };
+    },
+  });
+  t.after(() => voice.stop());
+  async function tick() {
+    now += 1500;
+    t.mock.timers.tick(1500);
+    await flush();
+  }
+
+  voice.attach("strip", () => {});
+  await flush();
+  await tick();
+  await tick();
+  assert.equal(reads, 1);
+  await tick();
+  assert.equal(reads, 2);
+
+  voice.afterToggle();
+  await flush();
+  assert.equal(reads, 3);
+  active = true;
+  await tick();
+  assert.equal(voice.inspect().state.active, true);
+  await tick();
+  await tick();
+  assert.equal(reads, 6);
+
+  active = false;
+  await voice.poll();
+  const start = voice.captureAction("sound");
+  // A new session between press and release must cancel the default action.
+  active = true;
+  assert.equal((await voice.performAction(start)).reason, "mode-changed");
+  assert.deepEqual(launched, []);
+  voice.detach("strip");
+  const count = reads;
+  await tick();
+  assert.equal(reads, count);
 });

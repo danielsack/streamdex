@@ -16,7 +16,7 @@ import {
   endDictation,
   applyReasoning,
 } from "./lib/automation.js";
-import { runWorkdeskGlobal } from "./lib/codex-ui-control.js";
+import { runWorkdeskGlobal as dispatchGlobal } from "./lib/codex-ui-control.js";
 import { COMMANDS } from "./lib/commands.js";
 import { LIGHTS, lightRequest, stateDirectory } from "./lib/workdesk.js";
 import { reasoningPickerLabel, stepReasoning } from "./lib/reasoning.js";
@@ -41,7 +41,10 @@ const common = {
   openThread,
   openNewChat,
   executeCommand,
-  runWorkdeskGlobal,
+  async runWorkdeskGlobal(command: string): Promise<void> {
+    await dispatchGlobal(command);
+    if (command === "voice") travelVoice.afterToggle();
+  },
   startDictation,
   endDictation,
   commands: COMMANDS,
@@ -76,10 +79,11 @@ for (const action of [workdesk, agentStatus, command])
 const refresh = createRefreshCoordinator(
   async () => {
     await codexStore.refreshLiveComposer();
+    // Refresh local task state after the composer read. The task observer
+    // already owns the recurring native check on both devices.
     await Promise.all([
       agentStatus.refreshAll(),
-      travelPilot.poll(),
-      travelVoice.poll(),
+      travelPilot.poll({ localOnly: true }),
     ]);
   },
   1500,

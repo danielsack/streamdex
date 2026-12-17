@@ -180,7 +180,7 @@ export function installPlusV2(deps) {
         );
     },
   });
-  async function poll() {
+  async function poll({ background = false } = {}) {
     if (stopped || !visible.size) return;
     // Light/audio refresh runs independently of Codex/Voice observation.
     if (Date.now() - ioAt > 4000) {
@@ -189,7 +189,9 @@ export function installPlusV2(deps) {
     }
     if (polling) return polling;
     polling = (async () => {
-      await Promise.all([travelPilot.poll(), travelVoice?.poll()]);
+      // A periodic strip repaint consumes the shared task frame. Page
+      // changes, reconnects and explicit commands still request fresh state.
+      if (!background) await travelPilot.poll();
       if (!lightCount) {
         const preview = deps.reasoning.view();
         values[2] = preview
@@ -427,7 +429,7 @@ export function installPlusV2(deps) {
     }
     return oldDisappear?.call(this, e);
   };
-  const timer = setInterval(() => void poll(), 1500);
+  const timer = setInterval(() => void poll({ background: true }), 1500);
   timer.unref?.();
   const animation = setInterval(() => {
     phase = (phase + 1) % 4;
