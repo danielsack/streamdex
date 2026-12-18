@@ -6,6 +6,12 @@ import { randomUUID } from "node:crypto";
 import { createInputMetadataParser } from "./input-metadata.mjs";
 
 const MAX_FRAME = 64 * 1024 * 1024;
+// Match the parser's token batch. A continuously readable stream must leave
+// time for SDK heartbeats and key events, even while discarding large frames.
+const READ_BYTES = 16 * 1024;
+const TURN_BYTES = 64 * 1024;
+const TURN_MS = 2;
+const MAX_BUFFERED = 4 * TURN_BYTES;
 const VERSION = 11;
 const approvalMethods = new Set([
   "item/commandExecution/requestApproval",
@@ -150,7 +156,9 @@ export function pendingLiveInput(projection) {
 
 export function createLiveInputObserver(codexHome, options = {}) {
   const now = options.now || Date.now;
-  const connect = options.connect || ((path) => net.createConnection(path));
+  const connect =
+    options.connect ||
+    ((path) => net.createConnection({ path, highWaterMark: TURN_BYTES }));
   const socketPath = codexHome && join(codexHome, "ipc", "ipc.sock");
   const secure =
     options.secure ||
@@ -177,13 +185,14 @@ export function createLiveInputObserver(codexHome, options = {}) {
     retryAt = 0,
     startedAt = 0,
     disposed = false;
-  let notificationQueued = false;
+  let notificationQueued = false,
+    readTurn;
   const changed = () => {
     if (notificationQueued || disposed) return;
     notificationQueued = true;
     queueMicrotask(() => {
       notificationQueued = false;
-      if (!disposed) options.onChange?.();
+      if (!disposed && targets.size) options.onChange?.();
     });
   };
   const sidebar = createSidebarObserver(codexHome, {
@@ -207,6 +216,9 @@ export function createLiveInputObserver(codexHome, options = {}) {
     body?.destroy();
     body = undefined;
     remaining = 0;
+    clearImmediate(readTurn);
+    readTurn = undefined;
+    sidebar?.update([], false);
     outstanding.clear();
     retryAt = now() + delay;
     for (const entry of targets.values()) {
@@ -436,6 +448,47 @@ export function createLiveInputObserver(codexHome, options = {}) {
       drop(60000);
     }
   }
+  function attachReader(source) {
+    // Non-stream adapters deliver their own frame fragments. All net.Socket
+    // input uses pull mode so backpressure stays in Node's bounded buffer.
+    if (options.connect && typeof source.read !== "function") {
+      source.on("data", (chunk) => {
+        if (socket === source) data(chunk);
+      });
+      return;
+    }
+    function schedule() {
+      if (socket === source && !readTurn) readTurn = setImmediate(drain);
+    }
+    function drain() {
+      if (socket !== source) return;
+      readTurn = undefined;
+      if (source.destroyed || source.readableEnded) return drop();
+      const deadline = performance.now() + TURN_MS;
+      let budget = TURN_BYTES;
+      try {
+        while (socket === source && source.readableLength) {
+          // A native read can overshoot the stream high-water mark. If
+          // buffering keeps growing, invalidate the stream before parsing.
+          if (source.readableLength > MAX_BUFFERED) return drop();
+          const size = Math.min(READ_BYTES, budget, source.readableLength);
+          const chunk = source.read(size);
+          if (!chunk?.length) return;
+          data(chunk);
+          budget -= chunk.length;
+          if (!budget || performance.now() >= deadline) {
+            schedule();
+            return;
+          }
+        }
+        // Request more input or EOF if the last read emptied the buffer.
+        if (socket === source) source.read(0);
+      } catch {
+        if (socket === source) drop();
+      }
+    }
+    source.on("readable", schedule);
+  }
   function tick() {
     if (disposed || !targets.size || !socketPath) return;
     for (const [key, pending] of outstanding)
@@ -458,7 +511,8 @@ export function createLiveInputObserver(codexHome, options = {}) {
         const connected = connect(socketPath);
         socket = connected;
         startedAt = now();
-        connected.on("connect", () =>
+        connected.on("connect", () => {
+          if (socket !== connected) return;
           send({
             type: "request",
             requestId: "streamdex-initialize",
@@ -466,10 +520,11 @@ export function createLiveInputObserver(codexHome, options = {}) {
             method: "initialize",
             version: 0,
             params: { clientType: "streamdex-status-observer" },
-          }),
-        );
-        connected.on("data", (chunk) => {
-          if (socket === connected) data(chunk);
+          });
+        });
+        attachReader(connected);
+        connected.on("end", () => {
+          if (socket === connected) drop();
         });
         connected.on("error", () => {
           if (socket === connected) drop();
@@ -508,7 +563,9 @@ export function createLiveInputObserver(codexHome, options = {}) {
         ),
         allowRead,
       );
-      if (!targets.size) drop();
+      // A deliberate detach can reconnect immediately. Keep normal backoff
+      // for transport failures while the deck remains connected.
+      if (!targets.size) drop(0);
       else tick();
     },
     requestFor(task) {

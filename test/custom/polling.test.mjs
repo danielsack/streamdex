@@ -39,6 +39,7 @@ function fixture({ useHistory = false } = {}) {
   const pilot = installTravelPilot({
     store: {
       accountGeneration: () => accountGeneration,
+      historyScope: () => "fixture-" + accountGeneration,
       invalidate() {},
       sessions: () => {
         if (broken) throw Error("private source detail");
@@ -577,4 +578,40 @@ test("Mobile Voice retains the displayed proof across key down and cancels on di
   await f.workdesk.onWillDisappear(event);
   await f.workdesk.onKeyUp(event);
   assert.deepEqual(shots, ["start"]);
+});
+test("last disconnect cancels observation and suppresses editor work until reconnect", async (t) => {
+  const f = fixture();
+  t.after(() => f.pilot.stop());
+  await f.mount();
+  const pending = deferred();
+  f.read(() => pending.promise);
+  const old = f.pilot.poll();
+  await tick();
+  f.pilot.setOnline(false);
+  assert.deepEqual(f.subscriptions.at(-1), []);
+  const before = [f.calls.length, f.subscriptions.length];
+  pending.resolve({
+    ok: true,
+    threadId: "task-a",
+    kind: "approval",
+    choices: [{ action: "allow", token: "old" }],
+  });
+  await old;
+  await f.pilot.poll();
+  await f.pilot.animate();
+  assert.deepEqual([f.calls.length, f.subscriptions.length], before);
+  assert.deepEqual(f.frame().sessions, []);
+  assert.equal(f.frame().native, undefined);
+  f.task({ id: "next-card", title: "New card" });
+  f.read(async () => ({
+    ok: true,
+    threadId: "next-card",
+    kind: "idle",
+    choices: [],
+  }));
+  f.pilot.setOnline(true);
+  await tick();
+  assert.equal(f.frame().focus?.id, "next-card");
+  assert.ok(f.subscriptions.at(-1).includes("next-card"));
+  assert.equal(f.acknowledgements.length, 0);
 });

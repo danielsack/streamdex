@@ -326,6 +326,13 @@ export class CodexStore {
     return this.#accountGeneration;
   }
 
+  /** For in-memory cursors only. Call immediately after accountGeneration(). */
+  historyScope(): string | undefined {
+    return this.#account === "legacy"
+      ? `legacy:${this.#accountGeneration}`
+      : this.#account?.owner;
+  }
+
   #threadAccess() {
     this.accountGeneration();
     const account = this.#account;
@@ -840,19 +847,25 @@ export class CodexStore {
     if (this.#database) return this.#database;
     const database = new DatabaseSync(this.databasePath, {
       readOnly: true,
-      timeout: 1000,
+      // A synchronous wait blocks the SDK heartbeat. Let the next poll retry.
+      timeout: 50,
     });
-    database.exec("PRAGMA query_only = ON");
-    this.#threadColumns = new Set(
-      (
-        database.prepare("PRAGMA table_info(threads)").all() as unknown as {
-          name: string;
-        }[]
-      ).map((column) => column.name.toLowerCase()),
-    );
-    this.#hasTaskName = this.#threadColumns.has("name");
-    this.#database = database;
-    return database;
+    try {
+      database.exec("PRAGMA query_only = ON");
+      this.#threadColumns = new Set(
+        (
+          database.prepare("PRAGMA table_info(threads)").all() as unknown as {
+            name: string;
+          }[]
+        ).map((column) => column.name.toLowerCase()),
+      );
+      this.#hasTaskName = this.#threadColumns.has("name");
+      this.#database = database;
+      return database;
+    } catch (error) {
+      database.close();
+      throw error;
+    }
   }
 }
 

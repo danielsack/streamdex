@@ -17,6 +17,16 @@ type RenderState = {
 };
 
 const renders = new WeakMap<object, RenderState>();
+const hidden = new WeakSet<object>();
+
+/** Invalidate pending paints and force a fresh first image on reconnection. */
+export function setRenderEnabled(action: object, enabled: boolean) {
+  if (enabled) hidden.delete(action);
+  else {
+    hidden.add(action);
+    renders.delete(action);
+  }
+}
 
 function stateFor(action: object): RenderState {
   const existing = renders.get(action);
@@ -40,16 +50,18 @@ export async function renderKey(
   action: KeyAction,
   image: string,
 ): Promise<void> {
+  if (hidden.has(action)) return;
   const state = stateFor(action);
   if (state.keyPending?.payload === image) {
     return state.keyPending.promise;
   }
   const task = serialize(state, async () => {
+    if (renders.get(action) !== state) return;
     if (state.image !== image) {
       await action.setImage(image);
       state.image = image;
     }
-    if (state.title !== "") {
+    if (renders.get(action) === state && state.title !== "") {
       await action.setTitle("");
       state.title = "";
     }
@@ -68,13 +80,14 @@ export async function renderFeedback(
   action: DialAction,
   feedback: unknown,
 ): Promise<void> {
+  if (hidden.has(action)) return;
   const serialized = JSON.stringify(feedback);
   const state = stateFor(action);
   if (state.feedbackPending?.payload === serialized) {
     return state.feedbackPending.promise;
   }
   const task = serialize(state, async () => {
-    if (state.feedback === serialized) return;
+    if (renders.get(action) !== state || state.feedback === serialized) return;
     await action.setFeedback(feedback);
     state.feedback = serialized;
   });

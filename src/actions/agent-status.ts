@@ -48,10 +48,12 @@ export class AgentStatusAction extends SingletonAction<AgentSettings> {
     }
   }
 
-  async refreshAll(): Promise<void> {
+  async refreshAll(
+    active: (action: Action<AgentSettings>) => boolean,
+  ): Promise<void> {
     await Promise.all(
       [...this.actions]
-        .filter((visible) => visible.isKey())
+        .filter((visible) => visible.isKey() && active(visible))
         .map((visible) => this.draw(visible)),
     );
   }

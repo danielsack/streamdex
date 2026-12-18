@@ -3,7 +3,7 @@ import { createNativeCaller } from "./travel-native.mjs";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { createLiveInputObserver } from "./codex-live-input.mjs";
-import { createRequestReader } from "./travel-requests.mjs";
+import { createBackgroundReader } from "./background-reader.mjs";
 export { pendingRequest } from "./travel-requests.mjs";
 
 import { taskSvg, controlSvg, utilitySvg } from "./travel-visuals.mjs";
@@ -240,6 +240,7 @@ export function installTravelPilot(deps) {
     commands,
     logger,
   } = deps;
+  let online = deps.initiallyOnline ?? true;
   const settingsTargets = deps.settingsTargets ?? {};
   const call = deps.nativeCall || nativeCall,
     now = deps.now || Date.now;
@@ -253,7 +254,7 @@ export function installTravelPilot(deps) {
     );
   const requestFor =
     deps.requestFor ||
-    createRequestReader({
+    createBackgroundReader({
       onChange: () => {
         void poll({ localOnly: true }).catch(() =>
           logger.warn("Question refresh failed"),
@@ -352,7 +353,12 @@ export function installTravelPilot(deps) {
     return m && now() - m.at < 30000 ? m.active : undefined;
   }
   async function draw(action, settings, register = true) {
-    if (!enabled(action, settings)) return;
+    if (
+      !online ||
+      action.device?.isConnected === false ||
+      !enabled(action, settings)
+    )
+      return;
     if (register) {
       syncAccount();
       visible.set(action.id, { action, settings });
@@ -462,6 +468,7 @@ export function installTravelPilot(deps) {
     }
   }
   async function drawAll() {
+    if (!online) return;
     await Promise.all(
       [...visible.values()].map(({ action, settings }) =>
         draw(action, settings, false),
@@ -470,7 +477,7 @@ export function installTravelPilot(deps) {
   }
   async function animate() {
     // Animate cached card state only. One batch at a time prevents an image backlog.
-    if (animating || !visible.size) return;
+    if (!online || animating || !visible.size) return;
     if (syncAccount()) return poll({ localOnly: true });
     animating = true;
     try {
@@ -499,11 +506,18 @@ export function installTravelPilot(deps) {
     globalReadAt = -Infinity,
     healthReason,
     healthLoggedAt = -Infinity;
-  let accountGeneration = store.accountGeneration?.();
+  let accountGeneration = online ? store.accountGeneration?.() : undefined;
+  if (online) requestFor.setScope?.(store.historyScope?.());
   function syncAccount() {
+    if (!online) return true;
     const current = store.accountGeneration?.();
     if (current === accountGeneration) return false;
     accountGeneration = current;
+    requestFor.setScope?.(store.historyScope?.());
+    resetView();
+    return true;
+  }
+  function resetView() {
     generation++;
     observationAbort?.abort();
     frame = { sessions: [], observedAt: 0, offline: false };
@@ -517,10 +531,20 @@ export function installTravelPilot(deps) {
     modes.clear();
     motionCards.clear();
     notices.clear();
-    requestFor.clear?.();
     liveInput.update([], [], false);
     resolveProject = makeProjectResolver();
-    return true;
+  }
+  function setOnline(next) {
+    if (next === online) return;
+    online = next;
+    if (!online) {
+      accountGeneration = undefined;
+      requestFor.setScope?.(undefined);
+      resetView();
+      return;
+    }
+    syncAccount();
+    void poll().catch(() => logger.warn("Task refresh unavailable"));
   }
   function controlHealth(native) {
     const reason = native.ok
@@ -561,6 +585,7 @@ export function installTravelPilot(deps) {
     }
   }
   async function poll({ localOnly = false } = {}) {
+    if (!online) return;
     syncAccount();
     if (!visible.size) {
       liveInput.update([]);
@@ -633,6 +658,7 @@ export function installTravelPilot(deps) {
       const native = await readControl("read", focus?.id || "", {
         signal: controller.signal,
       });
+      if (!online || controller.signal.aborted) return;
       if (syncAccount()) return drawAll();
       if (gen !== generation || !dataAvailable || frame.focus?.id !== focus?.id)
         return;
@@ -1134,6 +1160,7 @@ export function installTravelPilot(deps) {
       motionCards.clear();
     },
     poll,
+    setOnline,
     animate,
     setVoiceObserver(observer, controls) {
       voiceObserver = observer;

@@ -1,5 +1,5 @@
-import { statSync } from "node:fs";
-import { open, stat as statAsync } from "node:fs/promises";
+import { constants, lstatSync } from "node:fs";
+import { open, lstat as statAsync } from "node:fs/promises";
 import {
   setImmediate as yieldToEventLoop,
   setTimeout as sleep,
@@ -167,6 +167,25 @@ export function pendingRequest(events) {
   return tracker.read();
 }
 
+// A worker result belongs to one exact file revision. Avoid rounding
+// inode numbers and reject non-regular files before starting a scan.
+function revision(stat) {
+  if (!stat.isFile() || stat.size > BigInt(Number.MAX_SAFE_INTEGER))
+    throw Error("Invalid history");
+  const { dev, ino, mtimeNs, ctimeNs } = stat;
+  return { dev, ino, mtimeNs, ctimeNs, size: Number(stat.size) };
+}
+export const historyRevision = (path) =>
+  revision(lstatSync(path, { bigint: true }));
+const sameFile = (a, b) => a.ino === b.ino && a.dev === b.dev;
+export const sameVersion = (a, b) =>
+  sameFile(a, b) &&
+  a.size === b.size &&
+  a.mtimeNs === b.mtimeNs &&
+  a.ctimeNs === b.ctimeNs;
+export const grew = (a, b) => sameFile(a, b) && b.size > a.size;
+const unchangedOrGrew = (a, b) => sameVersion(a, b) || grew(a, b);
+
 /**
  * Synchronous cached view, with history replay in bounded asynchronous chunks.
  * A partial scan never supplies a request: an answer may be later in the file.
@@ -174,6 +193,7 @@ export function pendingRequest(events) {
  */
 export function createRequestReader({
   onChange,
+  readInterval = 2,
   now = () => performance.now(),
   yieldWork = (ms) => (ms ? sleep(ms) : yieldToEventLoop()),
 } = {}) {
@@ -181,15 +201,6 @@ export function createRequestReader({
     jobs = new Set(),
     CHUNK = 256 * 1024,
     MAX_LINE = 8 * 1024 * 1024;
-  const sameFile = (a, b) => a.ino === b.ino && a.dev === b.dev;
-  const sameVersion = (a, b) =>
-    sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
-
-  const grew = (before, after) =>
-    sameFile(before, after) && after.size > before.size;
-  const unchangedOrGrew = (before, after) =>
-    sameVersion(before, after) || grew(before, after);
-
   async function notify() {
     // A redraw failure must not discard the scan or reject the worker.
     try {
@@ -202,13 +213,13 @@ export function createRequestReader({
     if (checking && onChange) queueMicrotask(notify);
   }
 
-  // Share one 256 KiB read slot every 2 ms across all cards. A pause in
+  // Share one 256 KiB read slot per interval across all cards. A pause in
   // polling cannot accumulate credit for a burst of reads on reconnect.
   let nextRead = 0;
   function waitForRead() {
     const time = now();
     const start = Math.max(time, nextRead);
-    nextRead = start + 2;
+    nextRead = start + readInterval;
     return yieldWork(Math.ceil(start - time));
   }
 
@@ -252,10 +263,15 @@ export function createRequestReader({
       // Never perform cold replay in the call that handles a button/poll.
       await waitForRead();
       if (!current()) return;
-      file = await open(entry.path, "r");
+      file = await open(
+        entry.path,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
       // More progress may arrive while waiting for a read slot. Consume only
       // the scheduled prefix and let the next poll pick up the rest.
-      if (!unchangedOrGrew(version, await file.stat())) {
+      if (
+        !unchangedOrGrew(version, revision(await file.stat({ bigint: true })))
+      ) {
         if (current()) discard(key);
         return;
       }
@@ -276,15 +292,15 @@ export function createRequestReader({
         // when all histories are in the filesystem cache.
         if (entry.offset < version.size) await waitForRead();
       }
-      entry.mtimeMs = version.mtimeMs;
-      const latest = await statAsync(entry.path);
+      const latest = revision(await statAsync(entry.path, { bigint: true }));
       if (!current()) return;
       if (entry.recheck && !unchangedOrGrew(entry.recheck.version, latest)) {
         discard(key);
         return;
       }
       if (sameVersion(version, latest)) {
-        entry.result = entry.tracker.read();
+        entry.result =
+          entry.bytes || entry.skip ? undefined : entry.tracker.read();
         entry.version = version;
         const changed = !!entry.recheck || entry.result?.kind === "question";
         entry.recheck = undefined;
@@ -306,25 +322,19 @@ export function createRequestReader({
     if (!task?.rolloutPath) return undefined;
     const key = task.id ?? task.rolloutPath;
     try {
-      const version = statSync(task.rolloutPath);
+      const version = historyRevision(task.rolloutPath);
       let entry = cache.get(key);
       if (
         !entry ||
         entry.id !== task.id ||
         entry.path !== task.rolloutPath ||
-        !sameFile(entry, version) ||
-        (entry.recheck && !unchangedOrGrew(entry.recheck.version, version)) ||
-        version.size < entry.offset ||
-        (!entry.job &&
-          version.size === entry.offset &&
-          version.mtimeMs !== entry.mtimeMs)
+        !unchangedOrGrew(entry.target, version)
       ) {
         discard(key);
         entry = {
           id: task.id,
           path: task.rolloutPath,
-          ino: version.ino,
-          dev: version.dev,
+          target: version,
           offset: 0,
           parts: [],
           bytes: 0,
@@ -332,6 +342,7 @@ export function createRequestReader({
           tracker: createRequestTracker(),
         };
       }
+      entry.target = version;
       cache.delete(key);
       cache.set(key, entry);
       while (cache.size > 32) cache.delete(cache.keys().next().value);
@@ -372,11 +383,30 @@ export function createRequestReader({
     const age = now() - entry.recheck.since;
     if (age < 0 || age >= 3000) return false;
     try {
-      if (unchangedOrGrew(entry.recheck.version, statSync(entry.path)))
+      if (unchangedOrGrew(entry.recheck.version, historyRevision(entry.path)))
         return true;
     } catch {}
     discard(task.id);
     return false;
+  };
+  // The worker waits for this card only. Other, larger histories must
+  // not delay a smaller card. A superseded or paused job returns no result.
+  requestFor.snapshot = async (task) => {
+    requestFor(task);
+    const key = task.id ?? task.rolloutPath;
+    const entry = cache.get(key);
+    if (!entry) return;
+    await entry.job;
+    if (cache.get(key) === entry && entry.version)
+      return { version: entry.version, result: entry.result };
+  };
+  requestFor.pause = () => {
+    // Replacing an in-flight entry revokes its scan before another chunk
+    // can be consumed. Retain the completed prefix and close the old handle.
+    for (const [key, entry] of cache)
+      if (entry.job)
+        cache.set(key, { ...entry, job: undefined, recheck: undefined });
+    nextRead = 0;
   };
   // Cancels obsolete scans on controller shutdown without waiting on disk.
   requestFor.clear = () => {

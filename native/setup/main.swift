@@ -115,7 +115,7 @@ func validLight(_ text: String) -> Bool {
 let pluginFiles =
   [
     "LICENSE.txt", "THIRD_PARTY_LICENSES.txt", "manifest.json", "bin/font-metrics.json",
-    "bin/icons.json", "bin/plugin.js", "imgs/actions/agent.svg", "imgs/actions/command.svg",
+    "bin/history-worker.mjs", "bin/icons.json", "bin/plugin.js", "imgs/actions/agent.svg", "imgs/actions/command.svg",
     "imgs/category.svg", "imgs/plugin.png", "imgs/plugin.svg", "imgs/plugin@2x.png",
     "layouts/command.json", "scripts/codex-control.applescript", "scripts/ptt-guard.mjs",
     "streamdex-mobile.streamDeckProfile", "streamdex-plus.streamDeckProfile",
