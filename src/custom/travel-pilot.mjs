@@ -289,7 +289,8 @@ export function installTravelPilot(deps) {
       resolved.completedAt === resolved.lastEventAt;
     return {
       ...resolved,
-      pendingRequest: live || (retired ? undefined : historical),
+      pendingRequest:
+        live || (retired || task.tailLoading ? undefined : historical),
     };
   };
   const makeProjectResolver = () =>
@@ -442,10 +443,14 @@ export function installTravelPilot(deps) {
         projectName: resolveProject(snapshot),
         opening: !!snapshot && frame.openingId === snapshot.id,
       };
+      if (task.status === "unknown" && now() < snapshot?.runningHintUntil)
+        task.status = "running";
       // Keep the key steady while a previously confirmed question is rechecked.
       // The control pair and gesture validation still see only current requests.
       if (
-        (task.status === "running" || task.status === "thinking") &&
+        (task.status === "running" ||
+          task.status === "thinking" ||
+          (task.status === "unknown" && snapshot?.tailLoading)) &&
         snapshot.status !== "read" &&
         requestFor.checkingQuestion?.(snapshot)
       )

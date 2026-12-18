@@ -115,9 +115,11 @@ describe("local Codex state integration", () => {
     });
     try {
       await store.refreshLiveComposer(true);
-      expect(store.contextSnapshot()).toMatchObject({
-        threadId: "focused",
-        usedTokens: 82_256,
+      await vi.waitFor(() => {
+        expect(store.contextSnapshot()).toMatchObject({
+          threadId: "focused",
+          usedTokens: 82_256,
+        });
       });
       expect(
         store.sessions(8).map((session) => ({
@@ -164,7 +166,7 @@ describe("local Codex state integration", () => {
     }
   });
 
-  it("reads recent fixture tasks without changing the database or rollout", () => {
+  it("reads recent fixture tasks without changing the database or rollout", async () => {
     const root = mkdtempSync(join(tmpdir(), "streamdex-readonly-store-"));
     const databasePath = join(root, "state.sqlite");
     const rollout = join(root, "rollout-fictional.jsonl");
@@ -201,6 +203,13 @@ describe("local Codex state integration", () => {
       activeThreadId: () => undefined,
     });
     try {
+      const redraw = vi.fn();
+      store.onTailRefresh = redraw;
+      expect(store.recentThreads(3)[0]).toMatchObject({
+        id: "fictional-task",
+        tailLoading: true,
+      });
+      await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce());
       expect(store.recentThreads(3)).toMatchObject([
         {
           id: "fictional-task",
@@ -550,7 +559,7 @@ describe("local Codex state integration", () => {
       .run(rollout, now);
     database.close();
 
-    // An empty string is what readFileTail returns on a transient read error.
+    // The injected reader reports a transient read error with an empty string.
     let failing = true;
     const store = new CodexStore({
       codexHome: root,

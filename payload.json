@@ -7,7 +7,7 @@
     "io.streamdex.plugin.sdPlugin/bin/font-metrics.json": "00d1caf3d6b0634f47792426b168ccee2e6a771b287f66bdd47f2064cce832e1",
     "io.streamdex.plugin.sdPlugin/bin/history-worker.mjs": "f6fee9bbdf7cf45f3c611a7a5e8a0f65faa2ec97847ead11436f03282e21103e",
     "io.streamdex.plugin.sdPlugin/bin/icons.json": "23d7a008044164c19a8d4a0dbe3da2ce75807d221828ffcc7b2b32b27ada9155",
-    "io.streamdex.plugin.sdPlugin/bin/plugin.js": "ba3ef03e191123ba6efa4c992ab1a6a96c9b438e84f62bab4fe5db1cda886917",
+    "io.streamdex.plugin.sdPlugin/bin/plugin.js": "dbc0d6e2b2c07861917480e591c27f6ec2b2be1679e0a2d17b9c37b3c3ea6b6e",
     "io.streamdex.plugin.sdPlugin/bin/sidebar-approvals": "7e0211ec9681aed2348f5ffd7a4a1af8a7a27b971ae301070eaba18ea3a283ee",
     "io.streamdex.plugin.sdPlugin/bin/travel-ui-control": "e15960121100bc5299ece6fe6dc9f8241bc9951232de6570a52b36c352d860b1",
     "io.streamdex.plugin.sdPlugin/bin/voice-control": "8c5e9544b458e4c5f521aabd65138a5dce9654fd09033480a5f60f4d06ebf99a",
@@ -23,7 +23,7 @@
     "io.streamdex.plugin.sdPlugin/scripts/ptt-guard.mjs": "0294191bbb3634ae2ff106aed7d28193e31c077ef354ce78dfc522ca96e95399",
     "io.streamdex.plugin.sdPlugin/streamdex-mobile.streamDeckProfile": "dc25f1a1f2889c98198969bdc5de043aac86baa5963fffec58a450d6f7d3a8ef",
     "io.streamdex.plugin.sdPlugin/streamdex-plus.streamDeckProfile": "48bab4a5152f6ed7c02c59ea69c7ed8985b7db3f87af9ea13616f9020693bcf5",
-    "io.streamdex.plugin.streamDeckPlugin": "d4e3f4a4c90170d513d5765dbecb4460a9d2d787df93b6aef9e80192cd10ba2f",
+    "io.streamdex.plugin.streamDeckPlugin": "87927cc7cfb86e3c9097cf45da27ff2c073ef6afc52df01110dc8c9721c67b69",
     "streamdex-setup": "66f6672e3ba603a530b111e9c7369f25a0099e3c3c9b13bd7b55af63a66ae274"
   }
 }

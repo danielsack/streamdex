@@ -79,9 +79,18 @@ const plus = installPlusV2({
 });
 const decks = createDeckLifecycle(
   streamDeck.devices,
-  travelPilot.setOnline,
+  (online) => {
+    if (!online) codexStore.suspendTails();
+    travelPilot.setOnline(online);
+  },
   () => streamDeck.logger.warn("Deck bindings unavailable"),
 );
+codexStore.onTailRefresh = () => {
+  if (decks.online())
+    void travelPilot
+      .poll({ localOnly: true })
+      .catch(() => streamDeck.logger.warn("Task refresh unavailable"));
+};
 streamDeck.devices.onDeviceDidConnect(decks.reconcile);
 streamDeck.devices.onDeviceDidDisconnect(decks.reconcile);
 for (const action of [workdesk, agentStatus, command])

@@ -3453,7 +3453,7 @@ var require_stream = __commonJS({
       };
       duplex._final = function(callback) {
         if (ws.readyState === ws.CONNECTING) {
-          ws.once("open", function open2() {
+          ws.once("open", function open3() {
             duplex._final(callback);
           });
           return;
@@ -3474,7 +3474,7 @@ var require_stream = __commonJS({
       };
       duplex._write = function(chunk, encoding, callback) {
         if (ws.readyState === ws.CONNECTING) {
-          ws.once("open", function open2() {
+          ws.once("open", function open3() {
             duplex._write(chunk, encoding, callback);
           });
           return;
@@ -26386,14 +26386,302 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 // src/lib/codex-store.ts
 init_define_HELPER_HASHES();
 init_define_STREAMDECK_CODEX_BUILD();
-import {
-  closeSync as closeSync4,
-  fstatSync as fstatSync2,
-  openSync as openSync4,
-  readFileSync as readFileSync4,
-  readSync as readSync3,
-  statSync as statSync4
-} from "node:fs";
+import { readFileSync as readFileSync4, statSync as statSync4 } from "node:fs";
+
+// src/lib/rollout-tail.ts
+init_define_HELPER_HASHES();
+init_define_STREAMDECK_CODEX_BUILD();
+import { constants as constants2, lstatSync } from "node:fs";
+import { open as open2 } from "node:fs/promises";
+
+// src/lib/rollout-status.ts
+init_define_HELPER_HASHES();
+init_define_STREAMDECK_CODEX_BUILD();
+var TOOL_CALL_TYPES = /* @__PURE__ */ new Set([
+  "function_call",
+  "custom_tool_call",
+  "mcp_tool_call",
+  "web_search_call",
+  "computer_initialize_state",
+  "computer_call",
+  "local_shell_call"
+]);
+var RUNNING_EVENT_TYPES = /* @__PURE__ */ new Set([
+  "exec_command_begin",
+  "patch_apply_begin",
+  "web_search_begin",
+  "mcp_tool_call_begin"
+]);
+var COMPLETE_EVENT_TYPES = /* @__PURE__ */ new Set(["task_complete", "turn_complete"]);
+var ABORT_EVENT_TYPES = /* @__PURE__ */ new Set([
+  "task_aborted",
+  "turn_aborted",
+  "task_error"
+]);
+function atMs(event) {
+  const parsed = Date.parse(event.timestamp ?? "");
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+function text(value) {
+  return typeof value === "string" ? value.toLowerCase() : "";
+}
+function isNeedsInput(event) {
+  const payload = event.payload ?? {};
+  const subtype = text(payload.type);
+  const name = text(payload.name);
+  const status = text(payload.status);
+  return subtype.includes("approval_request") || subtype.includes("request_user_input") || subtype.includes("needs_input") || subtype.includes("user_input_request") || name === "request_user_input" || status === "needs_approval" || status === "waiting_for_user";
+}
+function isError(event) {
+  const payload = event.payload ?? {};
+  const subtype = text(payload.type);
+  const level = text(payload.level);
+  return event.type === "error" || subtype === "error" || subtype.endsWith("_error") || level === "error";
+}
+function isToolActivity(event) {
+  const payload = event.payload ?? {};
+  const subtype = text(payload.type);
+  return event.type === "response_item" && TOOL_CALL_TYPES.has(subtype) || event.type === "event_msg" && RUNNING_EVENT_TYPES.has(subtype);
+}
+function isReasoning(event) {
+  const payload = event.payload ?? {};
+  const subtype = text(payload.type);
+  return event.type === "response_item" && subtype === "reasoning" || event.type === "event_msg" && (subtype === "agent_reasoning" || subtype === "reasoning");
+}
+function isProposedPlan(event) {
+  const p = event.payload ?? {};
+  if (event.type !== "response_item" || p.type !== "message" || p.role !== "assistant" || p.phase !== "final_answer" || !Array.isArray(p.content))
+    return false;
+  return p.content.some(
+    (part) => part && typeof part === "object" && typeof part.text === "string" && /^\s*<proposed_plan>[\s\S]+<\/proposed_plan>\s*$/.test(part.text)
+  );
+}
+function reduceRolloutEvents(events, options = {}) {
+  let status = "idle";
+  let lastEventAt = 0;
+  let completedAt;
+  let detail;
+  let proposedPlan = false;
+  for (const event of events) {
+    const payload = event.payload ?? {};
+    const subtype = text(payload.type);
+    const time3 = atMs(event);
+    if (time3 > 0) lastEventAt = Math.max(lastEventAt, time3);
+    if (event.type === "event_msg" && subtype === "user_message") {
+      proposedPlan = false;
+      status = "idle";
+      completedAt = void 0;
+      detail = void 0;
+      continue;
+    }
+    if (event.type === "event_msg" && subtype === "task_started") {
+      proposedPlan = false;
+      status = "thinking";
+      completedAt = void 0;
+      detail = "Thinking";
+      continue;
+    }
+    if (isProposedPlan(event)) proposedPlan = true;
+    if (isNeedsInput(event)) {
+      status = "needs-input";
+      detail = "Needs your input";
+      continue;
+    }
+    if (isError(event) || event.type === "event_msg" && ABORT_EVENT_TYPES.has(subtype)) {
+      status = "error";
+      detail = "Error";
+      continue;
+    }
+    if (event.type === "event_msg" && COMPLETE_EVENT_TYPES.has(subtype)) {
+      completedAt = time3 || lastEventAt;
+      status = proposedPlan ? "needs-input" : completedAt > (options.acknowledgedAt ?? 0) ? "unread" : "read";
+      detail = proposedPlan ? "Plan ready: continue or give feedback" : status === "unread" ? "Completed: unread" : "Completed: read";
+      continue;
+    }
+    if (isToolActivity(event)) {
+      status = "running";
+      detail = text(payload.name) || "Running";
+      continue;
+    }
+    if (isReasoning(event)) {
+      status = "thinking";
+      detail = "Thinking";
+    }
+  }
+  const now = options.now ?? Date.now();
+  const staleAfterMs = options.staleAfterMs ?? 30 * 60 * 1e3;
+  if ((status === "thinking" || status === "running") && lastEventAt > 0 && now - lastEventAt > staleAfterMs) {
+    status = "idle";
+    detail = "Last activity is stale";
+  }
+  return {
+    status,
+    lastEventAt,
+    ...completedAt === void 0 ? {} : { completedAt },
+    ...detail === void 0 ? {} : { detail }
+  };
+}
+function parseRolloutEvents(content) {
+  const events = [];
+  for (const line of content.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object") events.push(parsed);
+    } catch {
+    }
+  }
+  return events;
+}
+
+// src/lib/rollout-tail.ts
+var MAX_BYTES = 512 * 1024;
+var MAX_FILES = 16;
+function regular(file2) {
+  return file2.isFile() && file2.size <= BigInt(Number.MAX_SAFE_INTEGER);
+}
+function sameFile(a, b) {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+function sameVersion(a, b) {
+  return sameFile(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+function observe(path5) {
+  try {
+    const file2 = lstatSync(path5, { bigint: true });
+    if (regular(file2)) return file2;
+  } catch {
+  }
+}
+var RolloutTails = class {
+  constructor(onChange, parse2 = parseRolloutEvents, openFile = open2) {
+    this.onChange = onChange;
+    this.parse = parse2;
+    this.openFile = openFile;
+  }
+  onChange;
+  parse;
+  openFile;
+  #entries = /* @__PURE__ */ new Map();
+  #queue = /* @__PURE__ */ new Set();
+  #active = 0;
+  read(path5) {
+    const revision2 = observe(path5);
+    if (!revision2) {
+      this.#forget(path5);
+      return { tail: "", events: [], loading: true };
+    }
+    let entry = this.#entries.get(path5);
+    if (entry && !sameFile(entry.revision, revision2)) {
+      this.#forget(path5);
+      entry = void 0;
+    }
+    if (!entry) {
+      const oldest = this.#entries.keys().next().value;
+      if (this.#entries.size >= MAX_FILES && oldest !== void 0)
+        this.#forget(oldest);
+      entry = { path: path5, revision: revision2 };
+      this.#entries.set(path5, entry);
+    }
+    if (entry.result && sameVersion(entry.revision, revision2))
+      return entry.result;
+    if (revision2.size > entry.revision.size) {
+      if (entry.result?.wasRunning) entry.runningHintUntil = Date.now() + 2500;
+    } else if (!sameVersion(entry.revision, revision2))
+      delete entry.runningHintUntil;
+    delete entry.result;
+    entry.revision = revision2;
+    if (!entry.pending) {
+      this.#queue.add(entry);
+      this.#drain();
+    }
+    return {
+      tail: "",
+      events: [],
+      loading: true,
+      ...entry.runningHintUntil && entry.runningHintUntil > Date.now() ? { runningHintUntil: entry.runningHintUntil } : {}
+    };
+  }
+  retain(paths) {
+    for (const path5 of this.#entries.keys())
+      if (!paths.has(path5)) this.#forget(path5);
+  }
+  clear() {
+    for (const path5 of this.#entries.keys()) this.#forget(path5);
+  }
+  #current(entry) {
+    return this.#entries.get(entry.path) === entry;
+  }
+  #release(entry) {
+    void entry.file?.close().catch(() => {
+    });
+    delete entry.file;
+  }
+  #forget(path5) {
+    const entry = this.#entries.get(path5);
+    if (!entry) return;
+    this.#entries.delete(path5);
+    this.#queue.delete(entry);
+    if (!entry.pending) this.#release(entry);
+  }
+  #drain() {
+    while (this.#active < 2) {
+      const entry = this.#queue.values().next().value;
+      if (!entry) return;
+      this.#queue.delete(entry);
+      entry.pending = true;
+      this.#active++;
+      void this.#load(entry).catch(() => {
+        if (this.#current(entry)) this.#forget(entry.path);
+      }).finally(() => {
+        if (!this.#current(entry)) this.#release(entry);
+        entry.pending = false;
+        this.#active--;
+        this.#drain();
+      });
+    }
+  }
+  async #load(entry) {
+    const { path: path5 } = entry;
+    entry.file ??= await this.openFile(
+      path5,
+      constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK
+    );
+    if (!this.#current(entry)) return;
+    const before = await entry.file.stat({ bigint: true });
+    if (!this.#current(entry)) return;
+    if (!regular(before) || !sameFile(before, entry.revision))
+      return this.#forget(path5);
+    const size = Number(before.size);
+    const start = Math.max(0, size - MAX_BYTES);
+    const buffer = Buffer.alloc(size - start);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await entry.file.read(
+        buffer,
+        offset,
+        buffer.length - offset,
+        start + offset
+      );
+      if (!this.#current(entry)) return;
+      if (!bytesRead) return this.#forget(path5);
+      offset += bytesRead;
+    }
+    const after = await entry.file.stat({ bigint: true });
+    if (!this.#current(entry)) return;
+    const latest = observe(path5);
+    if (!latest || !sameFile(before, latest)) return this.#forget(path5);
+    if (!sameVersion(before, after) || !sameVersion(after, latest)) return;
+    const first = start ? buffer.indexOf(10) + 1 : 0;
+    const tail = start && !first ? "" : buffer.toString("utf8", first);
+    entry.revision = latest;
+    entry.result = { tail, events: this.parse(tail) };
+    delete entry.runningHintUntil;
+    this.onChange();
+  }
+};
+
+// src/lib/codex-store.ts
 import { homedir as homedir3 } from "node:os";
 import { join as join5, resolve as resolve2 } from "node:path";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
@@ -26422,7 +26710,7 @@ function optionalStat(path5) {
     throw error62;
   }
 }
-function observe(path5) {
+function observe2(path5) {
   const db = optionalStat(path5);
   if (!db) return;
   const walStat = optionalStat(path5 + "-wal");
@@ -26438,7 +26726,7 @@ function createSqliteStateReader(jsonPath) {
   return () => {
     if (!path5) return;
     try {
-      const before = observe(path5);
+      const before = observe2(path5);
       if (!before) {
         cached2 = void 0;
         return;
@@ -26490,7 +26778,7 @@ function createSqliteStateReader(jsonPath) {
       } finally {
         db.close();
       }
-      const after = observe(path5);
+      const after = observe2(path5);
       if (before.key !== after?.key)
         throw Error("Global state changed during read");
       cached2 = { ...after, state };
@@ -26509,7 +26797,7 @@ import { openSync as openSync2, readSync, closeSync as closeSync2, statSync as s
 init_define_HELPER_HASHES();
 init_define_STREAMDECK_CODEX_BUILD();
 import { createHash as createHash2 } from "node:crypto";
-var text = (value) => typeof value === "string" && value.trim().length > 0 && value.length <= 256 && !value.includes("\0");
+var text2 = (value) => typeof value === "string" && value.trim().length > 0 && value.length <= 256 && !value.includes("\0");
 var hash2 = (parts) => createHash2("sha256").update(JSON.stringify(parts)).digest("hex");
 function projectAccountState(state) {
   if (state === null || typeof state !== "object" || Array.isArray(state))
@@ -26524,7 +26812,7 @@ function projectAccountState(state) {
     atoms = state["electron-persisted-atom-state"];
   } else return;
   const account = atoms?.["primary-aeon-selection-v1"];
-  if (!text(account?.accountId) || !text(account?.userId) || hash2([account.userId, account.accountId]) !== owner)
+  if (!text2(account?.accountId) || !text2(account?.userId) || hash2([account.userId, account.accountId]) !== owner)
     return;
   return {
     owner,
@@ -26555,7 +26843,7 @@ function boundedRead(path5) {
 }
 var fingerprint2 = (s) => [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(":");
 var object2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var text2 = (value) => typeof value === "string" && value.length > 0 && value.length <= 256;
+var text3 = (value) => typeof value === "string" && value.length > 0 && value.length <= 256;
 function localUnread(state) {
   if (!object2(state)) return;
   const s = state["electron-thread-read-state-v1"];
@@ -26571,9 +26859,9 @@ function localUnread(state) {
     identity = identities[0];
   }
   const host = m?.adoptedHostIds?.local;
-  if (!text2(host) || !host.startsWith("local:")) return;
+  if (!text3(host) || !host.startsWith("local:")) return;
   const ids = s.unreadByIdentity[identity]?.[host];
-  if (!Array.isArray(ids) || ids.some((id) => !text2(id))) return;
+  if (!Array.isArray(ids) || ids.some((id) => !text3(id))) return;
   return new Set(ids);
 }
 function projectRead(task, unread, modifiedAt, now = Date.now()) {
@@ -26896,146 +27184,6 @@ function supportedModelOptions(parsed) {
 function supportedReasoningForModel(parsed, model) {
   if (!model) return [];
   return supportedModelOptions(parsed).find((option2) => option2.slug === model)?.supportedReasoning ?? [];
-}
-
-// src/lib/rollout-status.ts
-init_define_HELPER_HASHES();
-init_define_STREAMDECK_CODEX_BUILD();
-var TOOL_CALL_TYPES = /* @__PURE__ */ new Set([
-  "function_call",
-  "custom_tool_call",
-  "mcp_tool_call",
-  "web_search_call",
-  "computer_initialize_state",
-  "computer_call",
-  "local_shell_call"
-]);
-var RUNNING_EVENT_TYPES = /* @__PURE__ */ new Set([
-  "exec_command_begin",
-  "patch_apply_begin",
-  "web_search_begin",
-  "mcp_tool_call_begin"
-]);
-var COMPLETE_EVENT_TYPES = /* @__PURE__ */ new Set(["task_complete", "turn_complete"]);
-var ABORT_EVENT_TYPES = /* @__PURE__ */ new Set([
-  "task_aborted",
-  "turn_aborted",
-  "task_error"
-]);
-function atMs(event) {
-  const parsed = Date.parse(event.timestamp ?? "");
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-function text3(value) {
-  return typeof value === "string" ? value.toLowerCase() : "";
-}
-function isNeedsInput(event) {
-  const payload = event.payload ?? {};
-  const subtype = text3(payload.type);
-  const name = text3(payload.name);
-  const status = text3(payload.status);
-  return subtype.includes("approval_request") || subtype.includes("request_user_input") || subtype.includes("needs_input") || subtype.includes("user_input_request") || name === "request_user_input" || status === "needs_approval" || status === "waiting_for_user";
-}
-function isError(event) {
-  const payload = event.payload ?? {};
-  const subtype = text3(payload.type);
-  const level = text3(payload.level);
-  return event.type === "error" || subtype === "error" || subtype.endsWith("_error") || level === "error";
-}
-function isToolActivity(event) {
-  const payload = event.payload ?? {};
-  const subtype = text3(payload.type);
-  return event.type === "response_item" && TOOL_CALL_TYPES.has(subtype) || event.type === "event_msg" && RUNNING_EVENT_TYPES.has(subtype);
-}
-function isReasoning(event) {
-  const payload = event.payload ?? {};
-  const subtype = text3(payload.type);
-  return event.type === "response_item" && subtype === "reasoning" || event.type === "event_msg" && (subtype === "agent_reasoning" || subtype === "reasoning");
-}
-function isProposedPlan(event) {
-  const p = event.payload ?? {};
-  if (event.type !== "response_item" || p.type !== "message" || p.role !== "assistant" || p.phase !== "final_answer" || !Array.isArray(p.content))
-    return false;
-  return p.content.some(
-    (part) => part && typeof part === "object" && typeof part.text === "string" && /^\s*<proposed_plan>[\s\S]+<\/proposed_plan>\s*$/.test(part.text)
-  );
-}
-function reduceRolloutEvents(events, options = {}) {
-  let status = "idle";
-  let lastEventAt = 0;
-  let completedAt;
-  let detail;
-  let proposedPlan = false;
-  for (const event of events) {
-    const payload = event.payload ?? {};
-    const subtype = text3(payload.type);
-    const time3 = atMs(event);
-    if (time3 > 0) lastEventAt = Math.max(lastEventAt, time3);
-    if (event.type === "event_msg" && subtype === "user_message") {
-      proposedPlan = false;
-      status = "idle";
-      completedAt = void 0;
-      detail = void 0;
-      continue;
-    }
-    if (event.type === "event_msg" && subtype === "task_started") {
-      proposedPlan = false;
-      status = "thinking";
-      completedAt = void 0;
-      detail = "Thinking";
-      continue;
-    }
-    if (isProposedPlan(event)) proposedPlan = true;
-    if (isNeedsInput(event)) {
-      status = "needs-input";
-      detail = "Needs your input";
-      continue;
-    }
-    if (isError(event) || event.type === "event_msg" && ABORT_EVENT_TYPES.has(subtype)) {
-      status = "error";
-      detail = "Error";
-      continue;
-    }
-    if (event.type === "event_msg" && COMPLETE_EVENT_TYPES.has(subtype)) {
-      completedAt = time3 || lastEventAt;
-      status = proposedPlan ? "needs-input" : completedAt > (options.acknowledgedAt ?? 0) ? "unread" : "read";
-      detail = proposedPlan ? "Plan ready: continue or give feedback" : status === "unread" ? "Completed: unread" : "Completed: read";
-      continue;
-    }
-    if (isToolActivity(event)) {
-      status = "running";
-      detail = text3(payload.name) || "Running";
-      continue;
-    }
-    if (isReasoning(event)) {
-      status = "thinking";
-      detail = "Thinking";
-    }
-  }
-  const now = options.now ?? Date.now();
-  const staleAfterMs = options.staleAfterMs ?? 30 * 60 * 1e3;
-  if ((status === "thinking" || status === "running") && lastEventAt > 0 && now - lastEventAt > staleAfterMs) {
-    status = "idle";
-    detail = "Last activity is stale";
-  }
-  return {
-    status,
-    lastEventAt,
-    ...completedAt === void 0 ? {} : { completedAt },
-    ...detail === void 0 ? {} : { detail }
-  };
-}
-function parseRolloutEvents(content) {
-  const events = [];
-  for (const line of content.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed && typeof parsed === "object") events.push(parsed);
-    } catch {
-    }
-  }
-  return events;
 }
 
 // src/lib/usage.ts
@@ -27531,24 +27679,6 @@ function resolveStateDatabase(codexHome = resolveCodexHome()) {
   }
   return join5(codexHome, "state_5.sqlite");
 }
-function readFileTail(path5, maxBytes = 512 * 1024) {
-  let file2;
-  try {
-    file2 = openSync4(path5, "r");
-    const size = fstatSync2(file2).size;
-    const start = Math.max(0, size - maxBytes);
-    const buffer = Buffer.alloc(size - start);
-    readSync3(file2, buffer, 0, buffer.length, start);
-    const content = buffer.toString("utf8");
-    if (start === 0) return content;
-    const firstNewline = content.indexOf("\n");
-    return firstNewline < 0 ? "" : content.slice(firstNewline + 1);
-  } catch {
-    return "";
-  } finally {
-    if (file2 !== void 0) closeSync4(file2);
-  }
-}
 function readableThreadTitle(thread) {
   const candidate = thread.title || thread.preview || "Untitled chat";
   const inputMatch = candidate.match(/<input>([\s\S]*?)<\/input>/i);
@@ -27583,7 +27713,7 @@ function observeFile(path5) {
     return void 0;
   }
 }
-function sameFile(left, right) {
+function sameFile2(left, right) {
   return left !== void 0 && right !== void 0 && left.size === right.size && left.mtimeMs === right.mtimeMs && left.dev === right.dev && left.ino === right.ino;
 }
 var CodexStore = class {
@@ -27614,6 +27744,9 @@ var CodexStore = class {
   #focusedProjectionCache;
   #fileObserver;
   #rolloutReader;
+  #tails;
+  #tailTimer;
+  onTailRefresh;
   #rolloutParser;
   #modelReader;
   #rolloutCache = /* @__PURE__ */ new Map();
@@ -27630,11 +27763,30 @@ var CodexStore = class {
     this.#activeThreadId = options.activeThreadId ?? activeDesktopThreadId;
     this.#liveComposerReader = options.liveComposerReader ?? readLiveComposerState;
     this.#fileObserver = options.fileObserver ?? observeFile;
-    this.#rolloutReader = options.rolloutReader ?? readFileTail;
+    this.#rolloutReader = options.rolloutReader;
+    this.#tails = new RolloutTails(() => {
+      this.invalidate();
+      this.#contextCache = void 0;
+      if (this.#tailTimer || !this.onTailRefresh) return;
+      this.#tailTimer = setTimeout(() => {
+        this.#tailTimer = void 0;
+        this.onTailRefresh?.();
+      }, 80);
+      this.#tailTimer.unref();
+    }, options.rolloutParser);
     this.#rolloutParser = options.rolloutParser ?? parseRolloutEvents;
     this.#modelReader = options.modelReader;
   }
+  suspendTails() {
+    clearTimeout(this.#tailTimer);
+    this.#tailTimer = void 0;
+    this.#tails.clear();
+    this.#rolloutCache.clear();
+    this.#contextCache = void 0;
+    this.invalidate();
+  }
   close() {
+    this.suspendTails();
     this.#database?.close();
     this.#database = void 0;
   }
@@ -27657,7 +27809,6 @@ var CodexStore = class {
           this.#liveComposerUnavailable = true;
           this.#liveComposerUnavailableReason = "no-focus";
           this.#contextCache = this.#usageCache = this.#modelCache = void 0;
-          this.#rolloutCache.clear();
           this.#recentRolloutPaths.clear();
           this.#focusedRolloutPath = void 0;
           this.#acknowledged.clear();
@@ -27701,13 +27852,13 @@ var CodexStore = class {
       ...row.spawn_status ? { spawnStatus: row.spawn_status } : {}
     };
     const acknowledgedAt = this.#acknowledged.get(record2.id);
-    const rollout = reduceRolloutEvents(
-      this.#rolloutEvents(record2.rolloutPath),
-      {
-        now,
-        ...acknowledgedAt === void 0 ? {} : { acknowledgedAt }
-      }
-    );
+    const view = this.#rolloutEntry(record2.rolloutPath);
+    const rollout = reduceRolloutEvents(view.events, {
+      now,
+      ...acknowledgedAt === void 0 ? {} : { acknowledgedAt }
+    });
+    if (!view.loading)
+      view.wasRunning = rollout.status === "running" || rollout.status === "thinking";
     if (record2.spawnStatus === "running" && (rollout.status === "idle" || rollout.status === "read" || rollout.status === "unread")) {
       rollout.status = "running";
       rollout.detail = "Running";
@@ -27716,7 +27867,13 @@ var CodexStore = class {
       rollout.status = "error";
       rollout.detail = "Error";
     }
-    return { ...record2, ...rollout, displayTitle: readableThreadTitle(record2) };
+    return {
+      ...record2,
+      ...rollout,
+      displayTitle: readableThreadTitle(record2),
+      ...view.loading ? { tailLoading: true } : {},
+      ...view.runningHintUntil ? { runningHintUntil: view.runningHintUntil } : {}
+    };
   }
   /**
    * One bounded tail read per rollout file version. Status reduction and
@@ -27724,9 +27881,10 @@ var CodexStore = class {
    */
   #rolloutEntry(path5) {
     const canonicalPath = resolve2(path5);
+    if (!this.#rolloutReader) return this.#tails.read(canonicalPath);
     const identity = this.#fileObserver(canonicalPath);
     const cached2 = this.#rolloutCache.get(canonicalPath);
-    if (cached2 && sameFile(cached2.identity, identity)) return cached2;
+    if (cached2 && sameFile2(cached2.identity, identity)) return cached2;
     const tail = this.#rolloutReader(canonicalPath);
     const events = this.#rolloutParser(tail);
     if (identity && (tail !== "" || identity.size === 0))
@@ -27734,15 +27892,13 @@ var CodexStore = class {
     else this.#rolloutCache.delete(canonicalPath);
     return { tail, events };
   }
-  #rolloutEvents(path5) {
-    return this.#rolloutEntry(path5).events;
-  }
   #rolloutTail(path5) {
     return this.#rolloutEntry(path5).tail;
   }
   #retainRolloutCache() {
     const retained = new Set(this.#recentRolloutPaths);
     if (this.#focusedRolloutPath) retained.add(this.#focusedRolloutPath);
+    this.#tails.retain(retained);
     for (const path5 of this.#rolloutCache.keys()) {
       if (!retained.has(path5)) this.#rolloutCache.delete(path5);
     }
@@ -28006,7 +28162,7 @@ var CodexStore = class {
   #modelCatalog() {
     const path5 = join5(this.codexHome, "models_cache.json");
     const identity = this.#fileObserver(path5);
-    if (this.#modelCache && sameFile(this.#modelCache.identity, identity)) {
+    if (this.#modelCache && sameFile2(this.#modelCache.identity, identity)) {
       return this.#modelCache.parsed;
     }
     try {
@@ -29149,7 +29305,7 @@ function createSidebarObserver(home, { now = Date.now, onChange, read = probe, d
 }
 
 // src/custom/codex-live-input.mjs
-import { lstatSync } from "node:fs";
+import { lstatSync as lstatSync2 } from "node:fs";
 import { join as join7 } from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
 
@@ -30687,7 +30843,7 @@ function createLiveInputObserver(codexHome, options = {}) {
   const connect = options.connect || ((path5) => net.createConnection({ path: path5, highWaterMark: TURN_BYTES }));
   const socketPath = codexHome && join7(codexHome, "ipc", "ipc.sock");
   const secure = options.secure || (() => {
-    const dir = lstatSync(join7(codexHome, "ipc")), file2 = lstatSync(socketPath);
+    const dir = lstatSync2(join7(codexHome, "ipc")), file2 = lstatSync2(socketPath);
     return dir.isDirectory() && file2.isSocket() && dir.uid === process.getuid() && file2.uid === process.getuid() && !(dir.mode & 63) && !(file2.mode & 63);
   });
   const targets2 = /* @__PURE__ */ new Map(), outstanding = /* @__PURE__ */ new Map();
@@ -31059,17 +31215,17 @@ import { Worker } from "node:worker_threads";
 // src/custom/travel-requests.mjs
 init_define_HELPER_HASHES();
 init_define_STREAMDECK_CODEX_BUILD();
-import { constants as constants2, lstatSync as lstatSync2 } from "node:fs";
+import { constants as constants3, lstatSync as lstatSync3 } from "node:fs";
 function revision(stat) {
   if (!stat.isFile() || stat.size > BigInt(Number.MAX_SAFE_INTEGER))
     throw Error("Invalid history");
   const { dev, ino, mtimeNs, ctimeNs } = stat;
   return { dev, ino, mtimeNs, ctimeNs, size: Number(stat.size) };
 }
-var historyRevision = (path5) => revision(lstatSync2(path5, { bigint: true }));
-var sameFile2 = (a, b) => a.ino === b.ino && a.dev === b.dev;
-var sameVersion = (a, b) => sameFile2(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
-var grew = (a, b) => sameFile2(a, b) && b.size > a.size;
+var historyRevision = (path5) => revision(lstatSync3(path5, { bigint: true }));
+var sameFile3 = (a, b) => a.ino === b.ino && a.dev === b.dev;
+var sameVersion2 = (a, b) => sameFile3(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+var grew = (a, b) => sameFile3(a, b) && b.size > a.size;
 
 // src/custom/background-reader.mjs
 function launch() {
@@ -31113,7 +31269,7 @@ function createBackgroundReader({
         return;
       }
       view.pending = false;
-      if (!snapshot || !sameVersion(view.version, snapshot.version)) {
+      if (!snapshot || !sameVersion2(view.version, snapshot.version)) {
         views.delete(id);
         return;
       }
@@ -31153,7 +31309,7 @@ function createBackgroundReader({
     }
     const last = views.get(id);
     views.delete(id);
-    if (last?.path === rolloutPath && sameVersion(last.version, version2)) {
+    if (last?.path === rolloutPath && sameVersion2(last.version, version2)) {
       views.set(id, last);
       return last.result;
     }
@@ -31175,7 +31331,7 @@ function createBackgroundReader({
     if (age < 0 || age >= 3e3) return false;
     try {
       const current = historyRevision(view.path);
-      return sameVersion(view.version, current) || grew(view.version, current);
+      return sameVersion2(view.version, current) || grew(view.version, current);
     } catch {
       return false;
     }
@@ -31490,7 +31646,7 @@ import {
   renameSync,
   statSync as statSync6,
   unlinkSync,
-  lstatSync as lstatSync3,
+  lstatSync as lstatSync4,
   realpathSync as realpathSync2
 } from "node:fs";
 import { dirname as dirname4, basename as basename3, resolve as resolve5 } from "node:path";
@@ -31499,7 +31655,7 @@ function createReadLedger(path5, logger2 = { warn() {
   const seen = /* @__PURE__ */ Object.create(null);
   if (path5) {
     try {
-      const file2 = lstatSync3(path5);
+      const file2 = lstatSync4(path5);
       if (!file2.isFile() || file2.nlink !== 1 || file2.uid !== process.getuid() || file2.mode & 18 || file2.size > 8388608)
         throw Error("Unsafe state file");
       const d = JSON.parse(readFileSync6(path5, "utf8"));
@@ -31517,7 +31673,7 @@ function createReadLedger(path5, logger2 = { warn() {
     if (!path5) return;
     const dir = dirname4(path5);
     mkdirSync(dir, { recursive: true, mode: 448 });
-    const parent = lstatSync3(dir);
+    const parent = lstatSync4(dir);
     if (!parent.isDirectory() || parent.uid !== process.getuid() || parent.mode & 18)
       throw Error("Unsafe state directory");
     if (parent.mode & 63) chmodSync(dir, 448);
@@ -31799,7 +31955,7 @@ function installTravelPilot(deps) {
     const retired = historical?.kind === "question" && resolved.status === "read" && Number.isFinite(resolved.completedAt) && resolved.completedAt > 0 && resolved.completedAt === resolved.lastEventAt;
     return {
       ...resolved,
-      pendingRequest: live || (retired ? void 0 : historical)
+      pendingRequest: live || (retired || task.tailLoading ? void 0 : historical)
     };
   };
   const makeProjectResolver = () => deps.projectName || createProjectResolver(
@@ -31903,7 +32059,9 @@ function installTravelPilot(deps) {
         projectName: resolveProject(snapshot),
         opening: !!snapshot && frame.openingId === snapshot.id
       };
-      if ((task.status === "running" || task.status === "thinking") && snapshot.status !== "read" && requestFor.checkingQuestion?.(snapshot))
+      if (task.status === "unknown" && now() < snapshot?.runningHintUntil)
+        task.status = "running";
+      if ((task.status === "running" || task.status === "thinking" || task.status === "unknown" && snapshot?.tailLoading) && snapshot.status !== "read" && requestFor.checkingQuestion?.(snapshot))
         task.status = "needs-input";
       if (!frame.transitioning && !frame.offline && frame.selection && now() - frame.selection.at <= MAX_FRAME_AGE && frame.selection.threadId === frame.focus?.id && frame.selection.threadId === snapshot?.id)
         task.active = true;
@@ -34050,9 +34208,16 @@ var plus = installPlusV2({
 });
 var decks = createDeckLifecycle(
   dist_default.devices,
-  travelPilot.setOnline,
+  (online) => {
+    if (!online) codexStore.suspendTails();
+    travelPilot.setOnline(online);
+  },
   () => dist_default.logger.warn("Deck bindings unavailable")
 );
+codexStore.onTailRefresh = () => {
+  if (decks.online())
+    void travelPilot.poll({ localOnly: true }).catch(() => dist_default.logger.warn("Task refresh unavailable"));
+};
 dist_default.devices.onDeviceDidConnect(decks.reconcile);
 dist_default.devices.onDeviceDidDisconnect(decks.reconcile);
 for (const action2 of [workdesk, agentStatus, command])
