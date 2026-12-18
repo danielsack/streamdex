@@ -39,6 +39,7 @@ function fixture({ useHistory = false } = {}) {
   const pilot = installTravelPilot({
     store: {
       accountGeneration: () => accountGeneration,
+      historyScope: () => "fixture-" + accountGeneration,
       invalidate() {},
       sessions: () => {
         if (broken) throw Error("private source detail");
@@ -405,6 +406,29 @@ test("a completed and read card retires only an old question, preserving newer a
   assert.equal(f.acknowledgements.length, 0);
 });
 
+test("a pending status read hides old requests but still shows live input", async (t) => {
+  const f = fixture();
+  t.after(() => f.pilot.stop());
+  f.response({ ok: false, appRunning: true, reason: "no-focus" });
+  f.task({
+    tailLoading: true,
+    status: "idle",
+    lastEventAt: 0,
+    runningHintUntil: f.time() + 2500,
+    pendingRequest: { kind: "question", id: "old" },
+  });
+  await f.mount();
+  await f.pilot.poll();
+  assert.equal(f.frame().request, undefined);
+  assert.equal(f.frame().sessions[0].pendingRequest, undefined);
+  assert.match(f.images.get("task-key"), /RUN/);
+  f.liveRequest({ kind: "approval", id: "current" });
+  await f.pilot.poll({ localOnly: true });
+  assert.equal(f.status(), "needs-input");
+  assert.equal(f.frame().request.id, "current");
+  assert.equal(f.acknowledgements.length, 0);
+});
+
 test("progress keeps INPUT on the key without carrying forward a question or action token", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "streamdex-prompt-"));
   const file = join(root, "fixture.jsonl");
@@ -453,6 +477,20 @@ test("progress keeps INPUT on the key without carrying forward a question or act
     assert.match(key(), /INPUT/);
     await t.waitFor(() => assert.equal(f.frame().request?.kind, "question"));
   }
+  // The key should stay steady even when the native observation expires
+  // before the new task status arrives. Never reuse the question as an action.
+  f.advance(6000);
+  f.task({ tailLoading: true, status: "idle", lastEventAt: 0 });
+  appendFileSync(
+    file,
+    line({ type: "message", role: "assistant", content: [] }),
+  );
+  await f.pilot.poll({ localOnly: true });
+  assert.equal(f.frame().request, undefined);
+  assert.match(key(), /INPUT/);
+  f.task({ tailLoading: false, status: "running", lastEventAt: f.time() });
+  await f.pilot.poll({ localOnly: true });
+  await t.waitFor(() => assert.equal(f.frame().request?.kind, "question"));
   appendFileSync(
     file,
     line({
@@ -577,4 +615,40 @@ test("Mobile Voice retains the displayed proof across key down and cancels on di
   await f.workdesk.onWillDisappear(event);
   await f.workdesk.onKeyUp(event);
   assert.deepEqual(shots, ["start"]);
+});
+test("last disconnect cancels observation and suppresses editor work until reconnect", async (t) => {
+  const f = fixture();
+  t.after(() => f.pilot.stop());
+  await f.mount();
+  const pending = deferred();
+  f.read(() => pending.promise);
+  const old = f.pilot.poll();
+  await tick();
+  f.pilot.setOnline(false);
+  assert.deepEqual(f.subscriptions.at(-1), []);
+  const before = [f.calls.length, f.subscriptions.length];
+  pending.resolve({
+    ok: true,
+    threadId: "task-a",
+    kind: "approval",
+    choices: [{ action: "allow", token: "old" }],
+  });
+  await old;
+  await f.pilot.poll();
+  await f.pilot.animate();
+  assert.deepEqual([f.calls.length, f.subscriptions.length], before);
+  assert.deepEqual(f.frame().sessions, []);
+  assert.equal(f.frame().native, undefined);
+  f.task({ id: "next-card", title: "New card" });
+  f.read(async () => ({
+    ok: true,
+    threadId: "next-card",
+    kind: "idle",
+    choices: [],
+  }));
+  f.pilot.setOnline(true);
+  await tick();
+  assert.equal(f.frame().focus?.id, "next-card");
+  assert.ok(f.subscriptions.at(-1).includes("next-card"));
+  assert.equal(f.acknowledgements.length, 0);
 });

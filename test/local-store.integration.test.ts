@@ -15,6 +15,40 @@ import { CodexStore } from "../src/lib/codex-store.js";
 import { parseRolloutEvents } from "../src/lib/rollout-status.js";
 
 describe("local Codex state integration", () => {
+  it("releases a blocked schema read promptly and retries after the writer unlocks", () => {
+    const codexHome = mkdtempSync(join(tmpdir(), "streamdex-contention-"));
+    const databasePath = join(codexHome, "state.sqlite");
+    const writer = new DatabaseSync(databasePath);
+    const store = new CodexStore({
+      codexHome,
+      databasePath,
+      activeThreadId: () => undefined,
+    });
+    const close = vi.spyOn(DatabaseSync.prototype, "close");
+    try {
+      writer.exec(`PRAGMA journal_mode=DELETE;
+        CREATE TABLE threads (
+          id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT,
+          preview TEXT, recency_at_ms INTEGER, reasoning_effort TEXT,
+          model TEXT, archived INTEGER
+        );
+        CREATE TABLE thread_spawn_edges(child_thread_id TEXT, status TEXT);
+        BEGIN EXCLUSIVE;`);
+      const started = performance.now();
+      expect(() => store.recentThreads()).toThrow(/locked|busy/i);
+      // Leave headroom for scheduling jitter, but catch a one-second wait.
+      expect(performance.now() - started).toBeLessThan(500);
+      expect(close).toHaveBeenCalledOnce();
+      writer.exec("ROLLBACK");
+      expect(store.recentThreads()).toEqual([]);
+    } finally {
+      close.mockRestore();
+      store.close();
+      writer.close();
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
   it("selects Context and live input from only the focused task", async () => {
     const root = mkdtempSync(join(tmpdir(), "streamdeck-context-"));
     const databasePath = join(root, "state.sqlite");
@@ -81,9 +115,11 @@ describe("local Codex state integration", () => {
     });
     try {
       await store.refreshLiveComposer(true);
-      expect(store.contextSnapshot()).toMatchObject({
-        threadId: "focused",
-        usedTokens: 82_256,
+      await vi.waitFor(() => {
+        expect(store.contextSnapshot()).toMatchObject({
+          threadId: "focused",
+          usedTokens: 82_256,
+        });
       });
       expect(
         store.sessions(8).map((session) => ({
@@ -130,7 +166,7 @@ describe("local Codex state integration", () => {
     }
   });
 
-  it("reads recent fixture tasks without changing the database or rollout", () => {
+  it("reads recent fixture tasks without changing the database or rollout", async () => {
     const root = mkdtempSync(join(tmpdir(), "streamdex-readonly-store-"));
     const databasePath = join(root, "state.sqlite");
     const rollout = join(root, "rollout-fictional.jsonl");
@@ -167,6 +203,13 @@ describe("local Codex state integration", () => {
       activeThreadId: () => undefined,
     });
     try {
+      const redraw = vi.fn();
+      store.onTailRefresh = redraw;
+      expect(store.recentThreads(3)[0]).toMatchObject({
+        id: "fictional-task",
+        tailLoading: true,
+      });
+      await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce());
       expect(store.recentThreads(3)).toMatchObject([
         {
           id: "fictional-task",
@@ -516,7 +559,7 @@ describe("local Codex state integration", () => {
       .run(rollout, now);
     database.close();
 
-    // An empty string is what readFileTail returns on a transient read error.
+    // The injected reader reports a transient read error with an empty string.
     let failing = true;
     const store = new CodexStore({
       codexHome: root,
@@ -689,7 +732,10 @@ describe("account-scoped cards", () => {
       for (let n = 0; n < 12; n++) add("case-" + n, "FIRST", "WORK");
       add("mine", "first", "work");
       expect(store.sessions()).toEqual([]);
+      expect(store.historyScope()).toBeUndefined();
       select("first", "work");
+      store.accountGeneration();
+      expect(store.historyScope()).toBe(owner("first", "work"));
       expect(store.sessions().map((t) => t.id)).toEqual(["mine"]);
       expect(store.focusedThread()).toBeUndefined();
       await store.refreshLiveComposer(true);
@@ -701,6 +747,8 @@ describe("account-scoped cards", () => {
       const observation = store.refreshLiveComposer(true);
       expect(composer).toHaveBeenCalledWith("mine");
       select("second", "work");
+      store.accountGeneration();
+      expect(store.historyScope()).toBe(owner("second", "work"));
       expect(store.recentThreads().map((t) => t.id)).toEqual(["other-user"]);
       expect(store.focusedThread()).toBeUndefined();
       release();
@@ -715,6 +763,8 @@ describe("account-scoped cards", () => {
         "electron-renderer-content-owner",
         JSON.stringify("signed-out"),
       );
+      store.accountGeneration();
+      expect(store.historyScope()).toBeUndefined();
       expect(store.sessions()).toEqual([]);
       expect(store.focusedThread()).toBeUndefined();
       select("first", "work");
@@ -776,6 +826,8 @@ describe("account-scoped cards", () => {
         db.prepare(
           "INSERT INTO threads(id,rollout_path,cwd,title,preview,recency_at_ms,archived) VALUES('example',?,?,'task','demo',?,0)",
         ).run(join(codexHome, "legacy.jsonl"), codexHome, Date.now());
+        const generation = store.accountGeneration();
+        expect(store.historyScope()).toBe(`legacy:${generation}`);
         expect(store.sessions().length).toBe(columns ? 0 : 1);
         reader.mockClear();
         writeFileSync(

@@ -1,4 +1,5 @@
 import streamDeck from "@elgato/streamdeck";
+import { createDeckLifecycle } from "./lib/deck-lifecycle.js";
 import { prepareHelper } from "./lib/helper-integrity.js";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -55,6 +56,7 @@ const travelPilot = installTravelPilot({
   ...common,
   agentStatus,
   commandHandler: command,
+  initiallyOnline: false,
   readStatePath: join(stateDirectory, "read.json"),
   settingsTargets: {},
 });
@@ -75,15 +77,33 @@ const plus = installPlusV2({
   lightCount: LIGHTS.length,
   reasoning,
 });
+const decks = createDeckLifecycle(
+  streamDeck.devices,
+  (online) => {
+    if (!online) codexStore.suspendTails();
+    travelPilot.setOnline(online);
+  },
+  () => streamDeck.logger.warn("Deck bindings unavailable"),
+);
+codexStore.onTailRefresh = () => {
+  if (decks.online())
+    void travelPilot
+      .poll({ localOnly: true })
+      .catch(() => streamDeck.logger.warn("Task refresh unavailable"));
+};
+streamDeck.devices.onDeviceDidConnect(decks.reconcile);
+streamDeck.devices.onDeviceDidDisconnect(decks.reconcile);
 for (const action of [workdesk, agentStatus, command])
-  streamDeck.actions.registerAction(action);
+  streamDeck.actions.registerAction(decks.route(action));
 const refresh = createRefreshCoordinator(
   async () => {
+    if (!decks.online()) return;
     await codexStore.refreshLiveComposer();
+    if (!decks.online()) return;
     // Refresh local task state after the composer read. The task observer
     // already owns the recurring native check on both devices.
     await Promise.all([
-      agentStatus.refreshAll(),
+      agentStatus.refreshAll(decks.active),
       travelPilot.poll({ localOnly: true }),
     ]);
   },
@@ -99,6 +119,7 @@ process.once("exit", () => {
   codexStore.close();
 });
 await streamDeck.connect();
+decks.reconcile();
 travelPilot.start();
 refresh.start();
 await refresh.runNow();

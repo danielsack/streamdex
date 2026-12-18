@@ -278,6 +278,7 @@ test("an incomplete inventory cannot authorize installation or verification", (t
   for (const missing of [
     identity + ".streamDeckPlugin",
     pluginName + "/bin/plugin.js",
+    pluginName + "/bin/history-worker.mjs",
     "streamdex-setup",
   ]) {
     const data = JSON.parse(readFileSync(resolve("payload.json"), "utf8"));

@@ -1,11 +1,5 @@
-import {
-  closeSync,
-  fstatSync,
-  openSync,
-  readFileSync,
-  readSync,
-  statSync,
-} from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { RolloutTails, type TailView } from "./rollout-tail.js";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -102,25 +96,6 @@ export function resolveStateDatabase(codexHome = resolveCodexHome()): string {
     // The default location remains authoritative when no readable config exists.
   }
   return join(codexHome, "state_5.sqlite");
-}
-
-export function readFileTail(path: string, maxBytes = 512 * 1024): string {
-  let file: number | undefined;
-  try {
-    file = openSync(path, "r");
-    const size = fstatSync(file).size;
-    const start = Math.max(0, size - maxBytes);
-    const buffer = Buffer.alloc(size - start);
-    readSync(file, buffer, 0, buffer.length, start);
-    const content = buffer.toString("utf8");
-    if (start === 0) return content;
-    const firstNewline = content.indexOf("\n");
-    return firstNewline < 0 ? "" : content.slice(firstNewline + 1);
-  } catch {
-    return "";
-  } finally {
-    if (file !== undefined) closeSync(file);
-  }
 }
 
 export function readableThreadTitle(
@@ -246,7 +221,10 @@ export class CodexStore {
   #focusedProjectionCache:
     { at: number; threadId: string; snapshot?: AgentSnapshot } | undefined;
   readonly #fileObserver: (path: string) => FileIdentity | undefined;
-  readonly #rolloutReader: (path: string) => string;
+  readonly #rolloutReader: ((path: string) => string) | undefined;
+  readonly #tails: RolloutTails;
+  #tailTimer: NodeJS.Timeout | undefined;
+  onTailRefresh?: () => void;
   readonly #rolloutParser: (content: string) => RolloutEvent[];
   readonly #modelReader: ((path: string) => string) | undefined;
   #rolloutCache = new Map<
@@ -283,12 +261,32 @@ export class CodexStore {
     this.#liveComposerReader =
       options.liveComposerReader ?? readLiveComposerState;
     this.#fileObserver = options.fileObserver ?? observeFile;
-    this.#rolloutReader = options.rolloutReader ?? readFileTail;
+    this.#rolloutReader = options.rolloutReader;
+    this.#tails = new RolloutTails(() => {
+      this.invalidate();
+      this.#contextCache = undefined;
+      if (this.#tailTimer || !this.onTailRefresh) return;
+      this.#tailTimer = setTimeout(() => {
+        this.#tailTimer = undefined;
+        this.onTailRefresh?.();
+      }, 80);
+      this.#tailTimer.unref();
+    }, options.rolloutParser);
     this.#rolloutParser = options.rolloutParser ?? parseRolloutEvents;
     this.#modelReader = options.modelReader;
   }
 
+  suspendTails(): void {
+    clearTimeout(this.#tailTimer);
+    this.#tailTimer = undefined;
+    this.#tails.clear();
+    this.#rolloutCache.clear();
+    this.#contextCache = undefined;
+    this.invalidate();
+  }
+
   close(): void {
+    this.suspendTails();
     this.#database?.close();
     this.#database = undefined;
   }
@@ -314,7 +312,6 @@ export class CodexStore {
           this.#liveComposerUnavailable = true;
           this.#liveComposerUnavailableReason = "no-focus";
           this.#contextCache = this.#usageCache = this.#modelCache = undefined;
-          this.#rolloutCache.clear();
           this.#recentRolloutPaths.clear();
           this.#focusedRolloutPath = undefined;
           this.#acknowledged.clear();
@@ -324,6 +321,13 @@ export class CodexStore {
       this.#account = next;
     }
     return this.#accountGeneration;
+  }
+
+  /** For in-memory cursors only. Call immediately after accountGeneration(). */
+  historyScope(): string | undefined {
+    return this.#account === "legacy"
+      ? `legacy:${this.#accountGeneration}`
+      : this.#account?.owner;
   }
 
   #threadAccess() {
@@ -359,13 +363,14 @@ export class CodexStore {
       ...(row.spawn_status ? { spawnStatus: row.spawn_status } : {}),
     };
     const acknowledgedAt = this.#acknowledged.get(record.id);
-    const rollout = reduceRolloutEvents(
-      this.#rolloutEvents(record.rolloutPath),
-      {
-        now,
-        ...(acknowledgedAt === undefined ? {} : { acknowledgedAt }),
-      },
-    );
+    const view = this.#rolloutEntry(record.rolloutPath);
+    const rollout = reduceRolloutEvents(view.events, {
+      now,
+      ...(acknowledgedAt === undefined ? {} : { acknowledgedAt }),
+    });
+    if (!view.loading)
+      view.wasRunning =
+        rollout.status === "running" || rollout.status === "thinking";
     if (
       record.spawnStatus === "running" &&
       (rollout.status === "idle" ||
@@ -379,15 +384,25 @@ export class CodexStore {
       rollout.status = "error";
       rollout.detail = "Error";
     }
-    return { ...record, ...rollout, displayTitle: readableThreadTitle(record) };
+    return {
+      ...record,
+      ...rollout,
+      displayTitle: readableThreadTitle(record),
+      ...(view.loading ? { tailLoading: true } : {}),
+      ...(view.runningHintUntil
+        ? { runningHintUntil: view.runningHintUntil }
+        : {}),
+    };
   }
 
   /**
    * One bounded tail read per rollout file version. Status reduction and
    * context both consume it, so the focused rollout is read once per tick.
    */
-  #rolloutEntry(path: string): { tail: string; events: RolloutEvent[] } {
+  #rolloutEntry(path: string): TailView {
     const canonicalPath = resolve(path);
+    if (!this.#rolloutReader) return this.#tails.read(canonicalPath);
+    // Explicitly injected readers keep deterministic fixture behavior.
     const identity = this.#fileObserver(canonicalPath);
     const cached = this.#rolloutCache.get(canonicalPath);
     if (cached && sameFile(cached.identity, identity)) return cached;
@@ -402,10 +417,6 @@ export class CodexStore {
     return { tail, events };
   }
 
-  #rolloutEvents(path: string): RolloutEvent[] {
-    return this.#rolloutEntry(path).events;
-  }
-
   #rolloutTail(path: string): string {
     return this.#rolloutEntry(path).tail;
   }
@@ -413,6 +424,7 @@ export class CodexStore {
   #retainRolloutCache(): void {
     const retained = new Set(this.#recentRolloutPaths);
     if (this.#focusedRolloutPath) retained.add(this.#focusedRolloutPath);
+    this.#tails.retain(retained);
     for (const path of this.#rolloutCache.keys()) {
       if (!retained.has(path)) this.#rolloutCache.delete(path);
     }
@@ -840,19 +852,25 @@ export class CodexStore {
     if (this.#database) return this.#database;
     const database = new DatabaseSync(this.databasePath, {
       readOnly: true,
-      timeout: 1000,
+      // A synchronous wait blocks the SDK heartbeat. Let the next poll retry.
+      timeout: 50,
     });
-    database.exec("PRAGMA query_only = ON");
-    this.#threadColumns = new Set(
-      (
-        database.prepare("PRAGMA table_info(threads)").all() as unknown as {
-          name: string;
-        }[]
-      ).map((column) => column.name.toLowerCase()),
-    );
-    this.#hasTaskName = this.#threadColumns.has("name");
-    this.#database = database;
-    return database;
+    try {
+      database.exec("PRAGMA query_only = ON");
+      this.#threadColumns = new Set(
+        (
+          database.prepare("PRAGMA table_info(threads)").all() as unknown as {
+            name: string;
+          }[]
+        ).map((column) => column.name.toLowerCase()),
+      );
+      this.#hasTaskName = this.#threadColumns.has("name");
+      this.#database = database;
+      return database;
+    } catch (error) {
+      database.close();
+      throw error;
+    }
   }
 }
 

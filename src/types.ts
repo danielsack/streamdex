@@ -28,6 +28,8 @@ export interface RolloutState {
 }
 
 export interface AgentSnapshot extends ThreadRecord, RolloutState {
+  tailLoading?: boolean;
+  runningHintUntil?: number;
   displayTitle: string;
 }
 

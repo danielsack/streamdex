@@ -25630,6 +25630,180 @@ var streamDeck = {
 };
 var dist_default = streamDeck;
 
+// src/lib/deck-lifecycle.ts
+init_define_HELPER_HASHES();
+init_define_STREAMDECK_CODEX_BUILD();
+
+// src/lib/render-cache.ts
+init_define_HELPER_HASHES();
+init_define_STREAMDECK_CODEX_BUILD();
+var renders = /* @__PURE__ */ new WeakMap();
+var hidden = /* @__PURE__ */ new WeakSet();
+function setRenderEnabled(action2, enabled) {
+  if (enabled) hidden.delete(action2);
+  else {
+    hidden.add(action2);
+    renders.delete(action2);
+  }
+}
+function stateFor(action2) {
+  const existing = renders.get(action2);
+  if (existing) return existing;
+  const state = {};
+  renders.set(action2, state);
+  return state;
+}
+function serialize(state, work) {
+  const task = (state.tail ?? Promise.resolve()).then(work);
+  state.tail = task.catch(() => void 0);
+  return task;
+}
+async function renderKey(action2, image) {
+  if (hidden.has(action2)) return;
+  const state = stateFor(action2);
+  if (state.keyPending?.payload === image) {
+    return state.keyPending.promise;
+  }
+  const task = serialize(state, async () => {
+    if (renders.get(action2) !== state) return;
+    if (state.image !== image) {
+      await action2.setImage(image);
+      state.image = image;
+    }
+    if (renders.get(action2) === state && state.title !== "") {
+      await action2.setTitle("");
+      state.title = "";
+    }
+  });
+  state.keyPending = { payload: image, promise: task };
+  void task.finally(() => {
+    if (state.keyPending?.promise === task) delete state.keyPending;
+  }).catch(() => void 0);
+  return task;
+}
+async function renderFeedback(action2, feedback) {
+  if (hidden.has(action2)) return;
+  const serialized = JSON.stringify(feedback);
+  const state = stateFor(action2);
+  if (state.feedbackPending?.payload === serialized) {
+    return state.feedbackPending.promise;
+  }
+  const task = serialize(state, async () => {
+    if (renders.get(action2) !== state || state.feedback === serialized) return;
+    await action2.setFeedback(feedback);
+    state.feedback = serialized;
+  });
+  state.feedbackPending = { payload: serialized, promise: task };
+  void task.finally(() => {
+    if (state.feedbackPending?.promise === task) delete state.feedbackPending;
+  }).catch(() => void 0);
+  return task;
+}
+
+// src/lib/deck-lifecycle.ts
+function supported(device) {
+  return device.type === DeviceType.StreamDeckPlus || device.type === DeviceType.StreamDeckMobile;
+}
+function createDeckLifecycle(devices, setOnline, onError) {
+  const bindings = /* @__PURE__ */ new Map();
+  const online = () => [...devices].some((d) => supported(d) && d.isConnected);
+  function current(action2) {
+    const binding = bindings.get(action2.id);
+    return binding?.active && binding.view.action === action2 && binding.view.action.device.isConnected ? binding : void 0;
+  }
+  async function change(binding, visible) {
+    if (binding.active === visible) return;
+    binding.active = visible;
+    binding.pressed = false;
+    const { owner, view } = binding;
+    setRenderEnabled(view.action, visible);
+    if (visible) return owner.onWillAppear?.(view);
+    return owner.onWillDisappear?.({ ...view, type: "willDisappear" });
+  }
+  function reconcile() {
+    setOnline(online());
+    for (const binding of bindings.values()) {
+      const device = binding.view.action.device;
+      void change(binding, supported(device) && device.isConnected).catch(
+        onError
+      );
+    }
+  }
+  function route(owner) {
+    function press(action2) {
+      const binding = current(action2);
+      if (!binding) return false;
+      binding.pressed = true;
+      return true;
+    }
+    function release(action2) {
+      const binding = current(action2);
+      if (!binding?.pressed) return false;
+      binding.pressed = false;
+      return true;
+    }
+    return {
+      manifestId: owner.manifestId,
+      get actions() {
+        return owner.actions;
+      },
+      onWillAppear(view) {
+        const { id, device } = view.action;
+        const old = bindings.get(id);
+        if (old) void change(old, false).catch(onError);
+        if (!supported(device)) {
+          bindings.delete(id);
+          return;
+        }
+        const binding = { owner, view, active: false, pressed: false };
+        bindings.set(id, binding);
+        return change(binding, device.isConnected);
+      },
+      onWillDisappear({ action: action2 }) {
+        const binding = bindings.get(action2.id);
+        if (!binding || binding.owner !== owner || binding.view.action.device.id !== action2.device.id)
+          return;
+        bindings.delete(action2.id);
+        return change(binding, false);
+      },
+      onDidReceiveSettings(event) {
+        const binding = bindings.get(event.action.id);
+        if (!binding || binding.view.action !== event.action) return;
+        const view = binding.view;
+        binding.view = {
+          ...view,
+          payload: { ...view.payload, settings: event.payload.settings }
+        };
+        if (current(event.action)) return owner.onDidReceiveSettings?.(event);
+      },
+      onKeyDown(event) {
+        if (press(event.action)) return owner.onKeyDown?.(event);
+      },
+      onKeyUp(event) {
+        if (release(event.action)) return owner.onKeyUp?.(event);
+      },
+      onDialDown(event) {
+        if (press(event.action)) return owner.onDialDown?.(event);
+      },
+      onDialUp(event) {
+        if (release(event.action)) return owner.onDialUp?.(event);
+      },
+      onDialRotate(event) {
+        if (current(event.action)) return owner.onDialRotate?.(event);
+      },
+      onTouchTap(event) {
+        if (current(event.action)) return owner.onTouchTap?.(event);
+      }
+    };
+  }
+  return {
+    route,
+    online,
+    reconcile,
+    active: (a) => !!current(a)
+  };
+}
+
 // src/lib/helper-integrity.ts
 init_define_HELPER_HASHES();
 init_define_STREAMDECK_CODEX_BUILD();
@@ -26212,14 +26386,302 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 // src/lib/codex-store.ts
 init_define_HELPER_HASHES();
 init_define_STREAMDECK_CODEX_BUILD();
-import {
-  closeSync as closeSync4,
-  fstatSync as fstatSync2,
-  openSync as openSync4,
-  readFileSync as readFileSync4,
-  readSync as readSync3,
-  statSync as statSync4
-} from "node:fs";
+import { readFileSync as readFileSync4, statSync as statSync4 } from "node:fs";
+
+// src/lib/rollout-tail.ts
+init_define_HELPER_HASHES();
+init_define_STREAMDECK_CODEX_BUILD();
+import { constants as constants2, lstatSync } from "node:fs";
+import { open as open2 } from "node:fs/promises";
+
+// src/lib/rollout-status.ts
+init_define_HELPER_HASHES();
+init_define_STREAMDECK_CODEX_BUILD();
+var TOOL_CALL_TYPES = /* @__PURE__ */ new Set([
+  "function_call",
+  "custom_tool_call",
+  "mcp_tool_call",
+  "web_search_call",
+  "computer_initialize_state",
+  "computer_call",
+  "local_shell_call"
+]);
+var RUNNING_EVENT_TYPES = /* @__PURE__ */ new Set([
+  "exec_command_begin",
+  "patch_apply_begin",
+  "web_search_begin",
+  "mcp_tool_call_begin"
+]);
+var COMPLETE_EVENT_TYPES = /* @__PURE__ */ new Set(["task_complete", "turn_complete"]);
+var ABORT_EVENT_TYPES = /* @__PURE__ */ new Set([
+  "task_aborted",
+  "turn_aborted",
+  "task_error"
+]);
+function atMs(event) {
+  const parsed = Date.parse(event.timestamp ?? "");
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+function text(value) {
+  return typeof value === "string" ? value.toLowerCase() : "";
+}
+function isNeedsInput(event) {
+  const payload = event.payload ?? {};
+  const subtype = text(payload.type);
+  const name = text(payload.name);
+  const status = text(payload.status);
+  return subtype.includes("approval_request") || subtype.includes("request_user_input") || subtype.includes("needs_input") || subtype.includes("user_input_request") || name === "request_user_input" || status === "needs_approval" || status === "waiting_for_user";
+}
+function isError(event) {
+  const payload = event.payload ?? {};
+  const subtype = text(payload.type);
+  const level = text(payload.level);
+  return event.type === "error" || subtype === "error" || subtype.endsWith("_error") || level === "error";
+}
+function isToolActivity(event) {
+  const payload = event.payload ?? {};
+  const subtype = text(payload.type);
+  return event.type === "response_item" && TOOL_CALL_TYPES.has(subtype) || event.type === "event_msg" && RUNNING_EVENT_TYPES.has(subtype);
+}
+function isReasoning(event) {
+  const payload = event.payload ?? {};
+  const subtype = text(payload.type);
+  return event.type === "response_item" && subtype === "reasoning" || event.type === "event_msg" && (subtype === "agent_reasoning" || subtype === "reasoning");
+}
+function isProposedPlan(event) {
+  const p = event.payload ?? {};
+  if (event.type !== "response_item" || p.type !== "message" || p.role !== "assistant" || p.phase !== "final_answer" || !Array.isArray(p.content))
+    return false;
+  return p.content.some(
+    (part) => part && typeof part === "object" && typeof part.text === "string" && /^\s*<proposed_plan>[\s\S]+<\/proposed_plan>\s*$/.test(part.text)
+  );
+}
+function reduceRolloutEvents(events, options = {}) {
+  let status = "idle";
+  let lastEventAt = 0;
+  let completedAt;
+  let detail;
+  let proposedPlan = false;
+  for (const event of events) {
+    const payload = event.payload ?? {};
+    const subtype = text(payload.type);
+    const time3 = atMs(event);
+    if (time3 > 0) lastEventAt = Math.max(lastEventAt, time3);
+    if (event.type === "event_msg" && subtype === "user_message") {
+      proposedPlan = false;
+      status = "idle";
+      completedAt = void 0;
+      detail = void 0;
+      continue;
+    }
+    if (event.type === "event_msg" && subtype === "task_started") {
+      proposedPlan = false;
+      status = "thinking";
+      completedAt = void 0;
+      detail = "Thinking";
+      continue;
+    }
+    if (isProposedPlan(event)) proposedPlan = true;
+    if (isNeedsInput(event)) {
+      status = "needs-input";
+      detail = "Needs your input";
+      continue;
+    }
+    if (isError(event) || event.type === "event_msg" && ABORT_EVENT_TYPES.has(subtype)) {
+      status = "error";
+      detail = "Error";
+      continue;
+    }
+    if (event.type === "event_msg" && COMPLETE_EVENT_TYPES.has(subtype)) {
+      completedAt = time3 || lastEventAt;
+      status = proposedPlan ? "needs-input" : completedAt > (options.acknowledgedAt ?? 0) ? "unread" : "read";
+      detail = proposedPlan ? "Plan ready: continue or give feedback" : status === "unread" ? "Completed: unread" : "Completed: read";
+      continue;
+    }
+    if (isToolActivity(event)) {
+      status = "running";
+      detail = text(payload.name) || "Running";
+      continue;
+    }
+    if (isReasoning(event)) {
+      status = "thinking";
+      detail = "Thinking";
+    }
+  }
+  const now = options.now ?? Date.now();
+  const staleAfterMs = options.staleAfterMs ?? 30 * 60 * 1e3;
+  if ((status === "thinking" || status === "running") && lastEventAt > 0 && now - lastEventAt > staleAfterMs) {
+    status = "idle";
+    detail = "Last activity is stale";
+  }
+  return {
+    status,
+    lastEventAt,
+    ...completedAt === void 0 ? {} : { completedAt },
+    ...detail === void 0 ? {} : { detail }
+  };
+}
+function parseRolloutEvents(content) {
+  const events = [];
+  for (const line of content.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object") events.push(parsed);
+    } catch {
+    }
+  }
+  return events;
+}
+
+// src/lib/rollout-tail.ts
+var MAX_BYTES = 512 * 1024;
+var MAX_FILES = 16;
+function regular(file2) {
+  return file2.isFile() && file2.size <= BigInt(Number.MAX_SAFE_INTEGER);
+}
+function sameFile(a, b) {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+function sameVersion(a, b) {
+  return sameFile(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+function observe(path5) {
+  try {
+    const file2 = lstatSync(path5, { bigint: true });
+    if (regular(file2)) return file2;
+  } catch {
+  }
+}
+var RolloutTails = class {
+  constructor(onChange, parse2 = parseRolloutEvents, openFile = open2) {
+    this.onChange = onChange;
+    this.parse = parse2;
+    this.openFile = openFile;
+  }
+  onChange;
+  parse;
+  openFile;
+  #entries = /* @__PURE__ */ new Map();
+  #queue = /* @__PURE__ */ new Set();
+  #active = 0;
+  read(path5) {
+    const revision2 = observe(path5);
+    if (!revision2) {
+      this.#forget(path5);
+      return { tail: "", events: [], loading: true };
+    }
+    let entry = this.#entries.get(path5);
+    if (entry && !sameFile(entry.revision, revision2)) {
+      this.#forget(path5);
+      entry = void 0;
+    }
+    if (!entry) {
+      const oldest = this.#entries.keys().next().value;
+      if (this.#entries.size >= MAX_FILES && oldest !== void 0)
+        this.#forget(oldest);
+      entry = { path: path5, revision: revision2 };
+      this.#entries.set(path5, entry);
+    }
+    if (entry.result && sameVersion(entry.revision, revision2))
+      return entry.result;
+    if (revision2.size > entry.revision.size) {
+      if (entry.result?.wasRunning) entry.runningHintUntil = Date.now() + 2500;
+    } else if (!sameVersion(entry.revision, revision2))
+      delete entry.runningHintUntil;
+    delete entry.result;
+    entry.revision = revision2;
+    if (!entry.pending) {
+      this.#queue.add(entry);
+      this.#drain();
+    }
+    return {
+      tail: "",
+      events: [],
+      loading: true,
+      ...entry.runningHintUntil && entry.runningHintUntil > Date.now() ? { runningHintUntil: entry.runningHintUntil } : {}
+    };
+  }
+  retain(paths) {
+    for (const path5 of this.#entries.keys())
+      if (!paths.has(path5)) this.#forget(path5);
+  }
+  clear() {
+    for (const path5 of this.#entries.keys()) this.#forget(path5);
+  }
+  #current(entry) {
+    return this.#entries.get(entry.path) === entry;
+  }
+  #release(entry) {
+    void entry.file?.close().catch(() => {
+    });
+    delete entry.file;
+  }
+  #forget(path5) {
+    const entry = this.#entries.get(path5);
+    if (!entry) return;
+    this.#entries.delete(path5);
+    this.#queue.delete(entry);
+    if (!entry.pending) this.#release(entry);
+  }
+  #drain() {
+    while (this.#active < 2) {
+      const entry = this.#queue.values().next().value;
+      if (!entry) return;
+      this.#queue.delete(entry);
+      entry.pending = true;
+      this.#active++;
+      void this.#load(entry).catch(() => {
+        if (this.#current(entry)) this.#forget(entry.path);
+      }).finally(() => {
+        if (!this.#current(entry)) this.#release(entry);
+        entry.pending = false;
+        this.#active--;
+        this.#drain();
+      });
+    }
+  }
+  async #load(entry) {
+    const { path: path5 } = entry;
+    entry.file ??= await this.openFile(
+      path5,
+      constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK
+    );
+    if (!this.#current(entry)) return;
+    const before = await entry.file.stat({ bigint: true });
+    if (!this.#current(entry)) return;
+    if (!regular(before) || !sameFile(before, entry.revision))
+      return this.#forget(path5);
+    const size = Number(before.size);
+    const start = Math.max(0, size - MAX_BYTES);
+    const buffer = Buffer.alloc(size - start);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await entry.file.read(
+        buffer,
+        offset,
+        buffer.length - offset,
+        start + offset
+      );
+      if (!this.#current(entry)) return;
+      if (!bytesRead) return this.#forget(path5);
+      offset += bytesRead;
+    }
+    const after = await entry.file.stat({ bigint: true });
+    if (!this.#current(entry)) return;
+    const latest = observe(path5);
+    if (!latest || !sameFile(before, latest)) return this.#forget(path5);
+    if (!sameVersion(before, after) || !sameVersion(after, latest)) return;
+    const first = start ? buffer.indexOf(10) + 1 : 0;
+    const tail = start && !first ? "" : buffer.toString("utf8", first);
+    entry.revision = latest;
+    entry.result = { tail, events: this.parse(tail) };
+    delete entry.runningHintUntil;
+    this.onChange();
+  }
+};
+
+// src/lib/codex-store.ts
 import { homedir as homedir3 } from "node:os";
 import { join as join5, resolve as resolve2 } from "node:path";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
@@ -26248,7 +26710,7 @@ function optionalStat(path5) {
     throw error62;
   }
 }
-function observe(path5) {
+function observe2(path5) {
   const db = optionalStat(path5);
   if (!db) return;
   const walStat = optionalStat(path5 + "-wal");
@@ -26264,7 +26726,7 @@ function createSqliteStateReader(jsonPath) {
   return () => {
     if (!path5) return;
     try {
-      const before = observe(path5);
+      const before = observe2(path5);
       if (!before) {
         cached2 = void 0;
         return;
@@ -26316,7 +26778,7 @@ function createSqliteStateReader(jsonPath) {
       } finally {
         db.close();
       }
-      const after = observe(path5);
+      const after = observe2(path5);
       if (before.key !== after?.key)
         throw Error("Global state changed during read");
       cached2 = { ...after, state };
@@ -26335,7 +26797,7 @@ import { openSync as openSync2, readSync, closeSync as closeSync2, statSync as s
 init_define_HELPER_HASHES();
 init_define_STREAMDECK_CODEX_BUILD();
 import { createHash as createHash2 } from "node:crypto";
-var text = (value) => typeof value === "string" && value.trim().length > 0 && value.length <= 256 && !value.includes("\0");
+var text2 = (value) => typeof value === "string" && value.trim().length > 0 && value.length <= 256 && !value.includes("\0");
 var hash2 = (parts) => createHash2("sha256").update(JSON.stringify(parts)).digest("hex");
 function projectAccountState(state) {
   if (state === null || typeof state !== "object" || Array.isArray(state))
@@ -26350,7 +26812,7 @@ function projectAccountState(state) {
     atoms = state["electron-persisted-atom-state"];
   } else return;
   const account = atoms?.["primary-aeon-selection-v1"];
-  if (!text(account?.accountId) || !text(account?.userId) || hash2([account.userId, account.accountId]) !== owner)
+  if (!text2(account?.accountId) || !text2(account?.userId) || hash2([account.userId, account.accountId]) !== owner)
     return;
   return {
     owner,
@@ -26381,7 +26843,7 @@ function boundedRead(path5) {
 }
 var fingerprint2 = (s) => [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(":");
 var object2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var text2 = (value) => typeof value === "string" && value.length > 0 && value.length <= 256;
+var text3 = (value) => typeof value === "string" && value.length > 0 && value.length <= 256;
 function localUnread(state) {
   if (!object2(state)) return;
   const s = state["electron-thread-read-state-v1"];
@@ -26397,9 +26859,9 @@ function localUnread(state) {
     identity = identities[0];
   }
   const host = m?.adoptedHostIds?.local;
-  if (!text2(host) || !host.startsWith("local:")) return;
+  if (!text3(host) || !host.startsWith("local:")) return;
   const ids = s.unreadByIdentity[identity]?.[host];
-  if (!Array.isArray(ids) || ids.some((id) => !text2(id))) return;
+  if (!Array.isArray(ids) || ids.some((id) => !text3(id))) return;
   return new Set(ids);
 }
 function projectRead(task, unread, modifiedAt, now = Date.now()) {
@@ -26722,146 +27184,6 @@ function supportedModelOptions(parsed) {
 function supportedReasoningForModel(parsed, model) {
   if (!model) return [];
   return supportedModelOptions(parsed).find((option2) => option2.slug === model)?.supportedReasoning ?? [];
-}
-
-// src/lib/rollout-status.ts
-init_define_HELPER_HASHES();
-init_define_STREAMDECK_CODEX_BUILD();
-var TOOL_CALL_TYPES = /* @__PURE__ */ new Set([
-  "function_call",
-  "custom_tool_call",
-  "mcp_tool_call",
-  "web_search_call",
-  "computer_initialize_state",
-  "computer_call",
-  "local_shell_call"
-]);
-var RUNNING_EVENT_TYPES = /* @__PURE__ */ new Set([
-  "exec_command_begin",
-  "patch_apply_begin",
-  "web_search_begin",
-  "mcp_tool_call_begin"
-]);
-var COMPLETE_EVENT_TYPES = /* @__PURE__ */ new Set(["task_complete", "turn_complete"]);
-var ABORT_EVENT_TYPES = /* @__PURE__ */ new Set([
-  "task_aborted",
-  "turn_aborted",
-  "task_error"
-]);
-function atMs(event) {
-  const parsed = Date.parse(event.timestamp ?? "");
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-function text3(value) {
-  return typeof value === "string" ? value.toLowerCase() : "";
-}
-function isNeedsInput(event) {
-  const payload = event.payload ?? {};
-  const subtype = text3(payload.type);
-  const name = text3(payload.name);
-  const status = text3(payload.status);
-  return subtype.includes("approval_request") || subtype.includes("request_user_input") || subtype.includes("needs_input") || subtype.includes("user_input_request") || name === "request_user_input" || status === "needs_approval" || status === "waiting_for_user";
-}
-function isError(event) {
-  const payload = event.payload ?? {};
-  const subtype = text3(payload.type);
-  const level = text3(payload.level);
-  return event.type === "error" || subtype === "error" || subtype.endsWith("_error") || level === "error";
-}
-function isToolActivity(event) {
-  const payload = event.payload ?? {};
-  const subtype = text3(payload.type);
-  return event.type === "response_item" && TOOL_CALL_TYPES.has(subtype) || event.type === "event_msg" && RUNNING_EVENT_TYPES.has(subtype);
-}
-function isReasoning(event) {
-  const payload = event.payload ?? {};
-  const subtype = text3(payload.type);
-  return event.type === "response_item" && subtype === "reasoning" || event.type === "event_msg" && (subtype === "agent_reasoning" || subtype === "reasoning");
-}
-function isProposedPlan(event) {
-  const p = event.payload ?? {};
-  if (event.type !== "response_item" || p.type !== "message" || p.role !== "assistant" || p.phase !== "final_answer" || !Array.isArray(p.content))
-    return false;
-  return p.content.some(
-    (part) => part && typeof part === "object" && typeof part.text === "string" && /^\s*<proposed_plan>[\s\S]+<\/proposed_plan>\s*$/.test(part.text)
-  );
-}
-function reduceRolloutEvents(events, options = {}) {
-  let status = "idle";
-  let lastEventAt = 0;
-  let completedAt;
-  let detail;
-  let proposedPlan = false;
-  for (const event of events) {
-    const payload = event.payload ?? {};
-    const subtype = text3(payload.type);
-    const time3 = atMs(event);
-    if (time3 > 0) lastEventAt = Math.max(lastEventAt, time3);
-    if (event.type === "event_msg" && subtype === "user_message") {
-      proposedPlan = false;
-      status = "idle";
-      completedAt = void 0;
-      detail = void 0;
-      continue;
-    }
-    if (event.type === "event_msg" && subtype === "task_started") {
-      proposedPlan = false;
-      status = "thinking";
-      completedAt = void 0;
-      detail = "Thinking";
-      continue;
-    }
-    if (isProposedPlan(event)) proposedPlan = true;
-    if (isNeedsInput(event)) {
-      status = "needs-input";
-      detail = "Needs your input";
-      continue;
-    }
-    if (isError(event) || event.type === "event_msg" && ABORT_EVENT_TYPES.has(subtype)) {
-      status = "error";
-      detail = "Error";
-      continue;
-    }
-    if (event.type === "event_msg" && COMPLETE_EVENT_TYPES.has(subtype)) {
-      completedAt = time3 || lastEventAt;
-      status = proposedPlan ? "needs-input" : completedAt > (options.acknowledgedAt ?? 0) ? "unread" : "read";
-      detail = proposedPlan ? "Plan ready: continue or give feedback" : status === "unread" ? "Completed: unread" : "Completed: read";
-      continue;
-    }
-    if (isToolActivity(event)) {
-      status = "running";
-      detail = text3(payload.name) || "Running";
-      continue;
-    }
-    if (isReasoning(event)) {
-      status = "thinking";
-      detail = "Thinking";
-    }
-  }
-  const now = options.now ?? Date.now();
-  const staleAfterMs = options.staleAfterMs ?? 30 * 60 * 1e3;
-  if ((status === "thinking" || status === "running") && lastEventAt > 0 && now - lastEventAt > staleAfterMs) {
-    status = "idle";
-    detail = "Last activity is stale";
-  }
-  return {
-    status,
-    lastEventAt,
-    ...completedAt === void 0 ? {} : { completedAt },
-    ...detail === void 0 ? {} : { detail }
-  };
-}
-function parseRolloutEvents(content) {
-  const events = [];
-  for (const line of content.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed && typeof parsed === "object") events.push(parsed);
-    } catch {
-    }
-  }
-  return events;
 }
 
 // src/lib/usage.ts
@@ -27357,24 +27679,6 @@ function resolveStateDatabase(codexHome = resolveCodexHome()) {
   }
   return join5(codexHome, "state_5.sqlite");
 }
-function readFileTail(path5, maxBytes = 512 * 1024) {
-  let file2;
-  try {
-    file2 = openSync4(path5, "r");
-    const size = fstatSync2(file2).size;
-    const start = Math.max(0, size - maxBytes);
-    const buffer = Buffer.alloc(size - start);
-    readSync3(file2, buffer, 0, buffer.length, start);
-    const content = buffer.toString("utf8");
-    if (start === 0) return content;
-    const firstNewline = content.indexOf("\n");
-    return firstNewline < 0 ? "" : content.slice(firstNewline + 1);
-  } catch {
-    return "";
-  } finally {
-    if (file2 !== void 0) closeSync4(file2);
-  }
-}
 function readableThreadTitle(thread) {
   const candidate = thread.title || thread.preview || "Untitled chat";
   const inputMatch = candidate.match(/<input>([\s\S]*?)<\/input>/i);
@@ -27409,7 +27713,7 @@ function observeFile(path5) {
     return void 0;
   }
 }
-function sameFile(left, right) {
+function sameFile2(left, right) {
   return left !== void 0 && right !== void 0 && left.size === right.size && left.mtimeMs === right.mtimeMs && left.dev === right.dev && left.ino === right.ino;
 }
 var CodexStore = class {
@@ -27440,6 +27744,9 @@ var CodexStore = class {
   #focusedProjectionCache;
   #fileObserver;
   #rolloutReader;
+  #tails;
+  #tailTimer;
+  onTailRefresh;
   #rolloutParser;
   #modelReader;
   #rolloutCache = /* @__PURE__ */ new Map();
@@ -27456,11 +27763,30 @@ var CodexStore = class {
     this.#activeThreadId = options.activeThreadId ?? activeDesktopThreadId;
     this.#liveComposerReader = options.liveComposerReader ?? readLiveComposerState;
     this.#fileObserver = options.fileObserver ?? observeFile;
-    this.#rolloutReader = options.rolloutReader ?? readFileTail;
+    this.#rolloutReader = options.rolloutReader;
+    this.#tails = new RolloutTails(() => {
+      this.invalidate();
+      this.#contextCache = void 0;
+      if (this.#tailTimer || !this.onTailRefresh) return;
+      this.#tailTimer = setTimeout(() => {
+        this.#tailTimer = void 0;
+        this.onTailRefresh?.();
+      }, 80);
+      this.#tailTimer.unref();
+    }, options.rolloutParser);
     this.#rolloutParser = options.rolloutParser ?? parseRolloutEvents;
     this.#modelReader = options.modelReader;
   }
+  suspendTails() {
+    clearTimeout(this.#tailTimer);
+    this.#tailTimer = void 0;
+    this.#tails.clear();
+    this.#rolloutCache.clear();
+    this.#contextCache = void 0;
+    this.invalidate();
+  }
   close() {
+    this.suspendTails();
     this.#database?.close();
     this.#database = void 0;
   }
@@ -27483,7 +27809,6 @@ var CodexStore = class {
           this.#liveComposerUnavailable = true;
           this.#liveComposerUnavailableReason = "no-focus";
           this.#contextCache = this.#usageCache = this.#modelCache = void 0;
-          this.#rolloutCache.clear();
           this.#recentRolloutPaths.clear();
           this.#focusedRolloutPath = void 0;
           this.#acknowledged.clear();
@@ -27493,6 +27818,10 @@ var CodexStore = class {
       this.#account = next2;
     }
     return this.#accountGeneration;
+  }
+  /** For in-memory cursors only. Call immediately after accountGeneration(). */
+  historyScope() {
+    return this.#account === "legacy" ? `legacy:${this.#accountGeneration}` : this.#account?.owner;
   }
   #threadAccess() {
     this.accountGeneration();
@@ -27523,13 +27852,13 @@ var CodexStore = class {
       ...row.spawn_status ? { spawnStatus: row.spawn_status } : {}
     };
     const acknowledgedAt = this.#acknowledged.get(record2.id);
-    const rollout = reduceRolloutEvents(
-      this.#rolloutEvents(record2.rolloutPath),
-      {
-        now,
-        ...acknowledgedAt === void 0 ? {} : { acknowledgedAt }
-      }
-    );
+    const view = this.#rolloutEntry(record2.rolloutPath);
+    const rollout = reduceRolloutEvents(view.events, {
+      now,
+      ...acknowledgedAt === void 0 ? {} : { acknowledgedAt }
+    });
+    if (!view.loading)
+      view.wasRunning = rollout.status === "running" || rollout.status === "thinking";
     if (record2.spawnStatus === "running" && (rollout.status === "idle" || rollout.status === "read" || rollout.status === "unread")) {
       rollout.status = "running";
       rollout.detail = "Running";
@@ -27538,7 +27867,13 @@ var CodexStore = class {
       rollout.status = "error";
       rollout.detail = "Error";
     }
-    return { ...record2, ...rollout, displayTitle: readableThreadTitle(record2) };
+    return {
+      ...record2,
+      ...rollout,
+      displayTitle: readableThreadTitle(record2),
+      ...view.loading ? { tailLoading: true } : {},
+      ...view.runningHintUntil ? { runningHintUntil: view.runningHintUntil } : {}
+    };
   }
   /**
    * One bounded tail read per rollout file version. Status reduction and
@@ -27546,9 +27881,10 @@ var CodexStore = class {
    */
   #rolloutEntry(path5) {
     const canonicalPath = resolve2(path5);
+    if (!this.#rolloutReader) return this.#tails.read(canonicalPath);
     const identity = this.#fileObserver(canonicalPath);
     const cached2 = this.#rolloutCache.get(canonicalPath);
-    if (cached2 && sameFile(cached2.identity, identity)) return cached2;
+    if (cached2 && sameFile2(cached2.identity, identity)) return cached2;
     const tail = this.#rolloutReader(canonicalPath);
     const events = this.#rolloutParser(tail);
     if (identity && (tail !== "" || identity.size === 0))
@@ -27556,15 +27892,13 @@ var CodexStore = class {
     else this.#rolloutCache.delete(canonicalPath);
     return { tail, events };
   }
-  #rolloutEvents(path5) {
-    return this.#rolloutEntry(path5).events;
-  }
   #rolloutTail(path5) {
     return this.#rolloutEntry(path5).tail;
   }
   #retainRolloutCache() {
     const retained = new Set(this.#recentRolloutPaths);
     if (this.#focusedRolloutPath) retained.add(this.#focusedRolloutPath);
+    this.#tails.retain(retained);
     for (const path5 of this.#rolloutCache.keys()) {
       if (!retained.has(path5)) this.#rolloutCache.delete(path5);
     }
@@ -27828,7 +28162,7 @@ var CodexStore = class {
   #modelCatalog() {
     const path5 = join5(this.codexHome, "models_cache.json");
     const identity = this.#fileObserver(path5);
-    if (this.#modelCache && sameFile(this.#modelCache.identity, identity)) {
+    if (this.#modelCache && sameFile2(this.#modelCache.identity, identity)) {
       return this.#modelCache.parsed;
     }
     try {
@@ -27905,15 +28239,21 @@ var CodexStore = class {
     if (this.#database) return this.#database;
     const database = new DatabaseSync2(this.databasePath, {
       readOnly: true,
-      timeout: 1e3
+      // A synchronous wait blocks the SDK heartbeat. Let the next poll retry.
+      timeout: 50
     });
-    database.exec("PRAGMA query_only = ON");
-    this.#threadColumns = new Set(
-      database.prepare("PRAGMA table_info(threads)").all().map((column) => column.name.toLowerCase())
-    );
-    this.#hasTaskName = this.#threadColumns.has("name");
-    this.#database = database;
-    return database;
+    try {
+      database.exec("PRAGMA query_only = ON");
+      this.#threadColumns = new Set(
+        database.prepare("PRAGMA table_info(threads)").all().map((column) => column.name.toLowerCase())
+      );
+      this.#hasTaskName = this.#threadColumns.has("name");
+      this.#database = database;
+      return database;
+    } catch (error62) {
+      database.close();
+      throw error62;
+    }
   }
 };
 var codexStore = new CodexStore();
@@ -28369,61 +28709,6 @@ function dialFailureFeedback(value) {
   };
 }
 
-// src/lib/render-cache.ts
-init_define_HELPER_HASHES();
-init_define_STREAMDECK_CODEX_BUILD();
-var renders = /* @__PURE__ */ new WeakMap();
-function stateFor(action2) {
-  const existing = renders.get(action2);
-  if (existing) return existing;
-  const state = {};
-  renders.set(action2, state);
-  return state;
-}
-function serialize(state, work) {
-  const task = (state.tail ?? Promise.resolve()).then(work);
-  state.tail = task.catch(() => void 0);
-  return task;
-}
-async function renderKey(action2, image) {
-  const state = stateFor(action2);
-  if (state.keyPending?.payload === image) {
-    return state.keyPending.promise;
-  }
-  const task = serialize(state, async () => {
-    if (state.image !== image) {
-      await action2.setImage(image);
-      state.image = image;
-    }
-    if (state.title !== "") {
-      await action2.setTitle("");
-      state.title = "";
-    }
-  });
-  state.keyPending = { payload: image, promise: task };
-  void task.finally(() => {
-    if (state.keyPending?.promise === task) delete state.keyPending;
-  }).catch(() => void 0);
-  return task;
-}
-async function renderFeedback(action2, feedback) {
-  const serialized = JSON.stringify(feedback);
-  const state = stateFor(action2);
-  if (state.feedbackPending?.payload === serialized) {
-    return state.feedbackPending.promise;
-  }
-  const task = serialize(state, async () => {
-    if (state.feedback === serialized) return;
-    await action2.setFeedback(feedback);
-    state.feedback = serialized;
-  });
-  state.feedbackPending = { payload: serialized, promise: task };
-  void task.finally(() => {
-    if (state.feedbackPending?.promise === task) delete state.feedbackPending;
-  }).catch(() => void 0);
-  return task;
-}
-
 // src/actions/agent-status.ts
 var _AgentStatusAction_decorators, _init2, _a4;
 _AgentStatusAction_decorators = [action({ UUID: "io.streamdex.plugin.agent-status" })];
@@ -28453,9 +28738,9 @@ var AgentStatusAction = class extends (_a4 = SingletonAction) {
       await event.action.showAlert();
     }
   }
-  async refreshAll() {
+  async refreshAll(active) {
     await Promise.all(
-      [...this.actions].filter((visible) => visible.isKey()).map((visible) => this.draw(visible))
+      [...this.actions].filter((visible) => visible.isKey() && active(visible)).map((visible) => this.draw(visible))
     );
   }
   async draw(actionInstance, receivedSettings) {
@@ -29020,7 +29305,7 @@ function createSidebarObserver(home, { now = Date.now, onChange, read = probe, d
 }
 
 // src/custom/codex-live-input.mjs
-import { lstatSync } from "node:fs";
+import { lstatSync as lstatSync2 } from "node:fs";
 import { join as join7 } from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
 
@@ -30432,6 +30717,10 @@ function createInputMetadataParser() {
 
 // src/custom/codex-live-input.mjs
 var MAX_FRAME = 64 * 1024 * 1024;
+var READ_BYTES = 16 * 1024;
+var TURN_BYTES = 64 * 1024;
+var TURN_MS = 2;
+var MAX_BUFFERED = 4 * TURN_BYTES;
 var VERSION = 11;
 var approvalMethods = /* @__PURE__ */ new Set([
   "item/commandExecution/requestApproval",
@@ -30551,21 +30840,21 @@ function pendingLiveInput(projection) {
 }
 function createLiveInputObserver(codexHome, options = {}) {
   const now = options.now || Date.now;
-  const connect = options.connect || ((path5) => net.createConnection(path5));
+  const connect = options.connect || ((path5) => net.createConnection({ path: path5, highWaterMark: TURN_BYTES }));
   const socketPath = codexHome && join7(codexHome, "ipc", "ipc.sock");
   const secure = options.secure || (() => {
-    const dir = lstatSync(join7(codexHome, "ipc")), file2 = lstatSync(socketPath);
+    const dir = lstatSync2(join7(codexHome, "ipc")), file2 = lstatSync2(socketPath);
     return dir.isDirectory() && file2.isSocket() && dir.uid === process.getuid() && file2.uid === process.getuid() && !(dir.mode & 63) && !(file2.mode & 63);
   });
   const targets2 = /* @__PURE__ */ new Map(), outstanding = /* @__PURE__ */ new Map();
   let socket, clientId, header = Buffer.alloc(0), body, remaining = 0, oversized = false, retryAt = 0, startedAt = 0, disposed = false;
-  let notificationQueued = false;
+  let notificationQueued = false, readTurn;
   const changed = () => {
     if (notificationQueued || disposed) return;
     notificationQueued = true;
     queueMicrotask(() => {
       notificationQueued = false;
-      if (!disposed) options.onChange?.();
+      if (!disposed && targets2.size) options.onChange?.();
     });
   };
   const sidebar = createSidebarObserver(codexHome, {
@@ -30589,6 +30878,9 @@ function createLiveInputObserver(codexHome, options = {}) {
     body?.destroy();
     body = void 0;
     remaining = 0;
+    clearImmediate(readTurn);
+    readTurn = void 0;
+    sidebar?.update([], false);
     outstanding.clear();
     retryAt = now() + delay;
     for (const entry of targets2.values()) {
@@ -30783,6 +31075,42 @@ function createLiveInputObserver(codexHome, options = {}) {
       drop(6e4);
     }
   }
+  function attachReader(source) {
+    if (options.connect && typeof source.read !== "function") {
+      source.on("data", (chunk) => {
+        if (socket === source) data(chunk);
+      });
+      return;
+    }
+    function schedule() {
+      if (socket === source && !readTurn) readTurn = setImmediate(drain);
+    }
+    function drain() {
+      if (socket !== source) return;
+      readTurn = void 0;
+      if (source.destroyed || source.readableEnded) return drop();
+      const deadline = performance.now() + TURN_MS;
+      let budget = TURN_BYTES;
+      try {
+        while (socket === source && source.readableLength) {
+          if (source.readableLength > MAX_BUFFERED) return drop();
+          const size = Math.min(READ_BYTES, budget, source.readableLength);
+          const chunk = source.read(size);
+          if (!chunk?.length) return;
+          data(chunk);
+          budget -= chunk.length;
+          if (!budget || performance.now() >= deadline) {
+            schedule();
+            return;
+          }
+        }
+        if (socket === source) source.read(0);
+      } catch {
+        if (socket === source) drop();
+      }
+    }
+    source.on("readable", schedule);
+  }
   function tick() {
     if (disposed || !targets2.size || !socketPath) return;
     for (const [key, pending] of outstanding)
@@ -30805,19 +31133,20 @@ function createLiveInputObserver(codexHome, options = {}) {
         const connected = connect(socketPath);
         socket = connected;
         startedAt = now();
-        connected.on(
-          "connect",
-          () => send({
+        connected.on("connect", () => {
+          if (socket !== connected) return;
+          send({
             type: "request",
             requestId: "streamdex-initialize",
             sourceClientId: "initializing-client",
             method: "initialize",
             version: 0,
             params: { clientType: "streamdex-status-observer" }
-          })
-        );
-        connected.on("data", (chunk) => {
-          if (socket === connected) data(chunk);
+          });
+        });
+        attachReader(connected);
+        connected.on("end", () => {
+          if (socket === connected) drop();
         });
         connected.on("error", () => {
           if (socket === connected) drop();
@@ -30856,7 +31185,7 @@ function createLiveInputObserver(codexHome, options = {}) {
         ),
         allowRead
       );
-      if (!targets2.size) drop();
+      if (!targets2.size) drop(0);
       else tick();
     },
     requestFor(task) {
@@ -30878,304 +31207,154 @@ function createLiveInputObserver(codexHome, options = {}) {
   };
 }
 
+// src/custom/background-reader.mjs
+init_define_HELPER_HASHES();
+init_define_STREAMDECK_CODEX_BUILD();
+import { Worker } from "node:worker_threads";
+
 // src/custom/travel-requests.mjs
 init_define_HELPER_HASHES();
 init_define_STREAMDECK_CODEX_BUILD();
-import { statSync as statSync6 } from "node:fs";
-import { open as open2, stat as statAsync } from "node:fs/promises";
-import {
-  setImmediate as yieldToEventLoop,
-  setTimeout as sleep
-} from "node:timers/promises";
-var decode2 = (value) => {
-  if (typeof value !== "string") return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return void 0;
-  }
-};
-var nameOf = (value) => String(value ?? "").split(".").pop();
-var outputTypes = /* @__PURE__ */ new Set([
-  "function_call_output",
-  "custom_tool_call_output",
-  "mcp_tool_call_output"
-]);
-var callTypes = /* @__PURE__ */ new Set([
-  "function_call",
-  "custom_tool_call",
-  "mcp_tool_call"
-]);
-function createRequestTracker() {
-  const requests = /* @__PURE__ */ new Map();
-  let plan, completed = false;
-  function clearBlocking() {
-    for (const [id, r] of requests) if (!r.async) requests.delete(id);
-    plan = void 0;
-  }
-  function read() {
-    const r = [...requests.values()].at(-1);
-    return r ? {
-      id: r.id,
-      kind: r.kind,
-      title: [...r.questions.values()][0] ?? "Input requested"
-    } : plan;
-  }
-  function reply(message) {
-    const match = String(message ?? "").match(
-      /^\s*<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>\s*$/
-    );
-    if (!match) return false;
-    const answers = decode2(match[1]);
-    if (!Array.isArray(answers)) return true;
-    for (const answer of answers) {
-      const identity = decode2(answer.questionItemId);
-      if (!Array.isArray(identity) || nameOf(identity[0]) !== "request_user_input_async")
-        continue;
-      const request = requests.get(identity[1]);
-      if (!request?.async) continue;
-      request.questions.delete(Number(identity[2]));
-      if (!request.questions.size) requests.delete(request.id);
-    }
-    return true;
-  }
-  function consume(event) {
-    const p = event.payload ?? {}, type = p.type ?? "", name = nameOf(p.name);
-    if (event.type === "response_item" && type === "message" && p.role === "user") {
-      const content = (p.content ?? []).filter((c) => ["input_text", "text"].includes(c.type)).map((c) => c.text ?? "").join("\n");
-      if (!reply(content)) clearBlocking();
-      return;
-    }
-    if (event.type === "event_msg") {
-      if (type === "user_message") {
-        if (!reply(p.message)) clearBlocking();
-        return;
-      }
-      if (["task_aborted", "turn_aborted", "task_error"].includes(type)) {
-        requests.clear();
-        plan = void 0;
-        return;
-      }
-      if (type === "task_started") {
-        if (completed) requests.clear();
-        completed = false;
-        clearBlocking();
-        return;
-      }
-      if (["task_complete", "turn_complete"].includes(type)) {
-        completed = true;
-        for (const [id, r] of requests) if (!r.async) requests.delete(id);
-        return;
-      }
-    }
-    if (event.type === "response_item" && outputTypes.has(type)) {
-      const r = requests.get(p.call_id);
-      if (!r) return;
-      const result = decode2(p.output);
-      const answered = result?.answers && Object.keys(result.answers).length > 0;
-      const failed = p.isError === true || result?.isError === true || result?.accepted === false || result?.error != null;
-      if (!r.async || answered || failed) requests.delete(r.id);
-      return;
-    }
-    const questionCall = event.type === "response_item" && callTypes.has(type) && ["request_user_input", "request_user_input_async"].includes(name);
-    const inputEvent = event.type === "event_msg" && /approval_request|request_user_input|user_input_request/.test(type);
-    if (questionCall || inputEvent) {
-      const args = decode2(p.arguments ?? p.input) ?? p, questions = Array.isArray(args.questions) && args.questions.length ? args.questions : [{ title: args.title ?? "Input requested" }];
-      const id = p.call_id ?? p.id ?? event.timestamp;
-      requests.set(id, {
-        id,
-        async: name === "request_user_input_async",
-        kind: /approval/.test(type) ? "approval" : "question",
-        questions: new Map(
-          questions.map((q, i) => [
-            i,
-            q.question ?? q.title ?? "Input requested"
-          ])
-        )
-      });
-      return;
-    }
-    if (event.type === "response_item" && type === "message" && p.role === "assistant" && p.phase === "final_answer" && p.content?.some((c) => /^\s*<proposed_plan>/.test(c.text ?? "")))
-      plan = { id: event.timestamp, kind: "plan", title: "Plan ready" };
-  }
-  return { consume, read };
+import { constants as constants3, lstatSync as lstatSync3 } from "node:fs";
+function revision(stat) {
+  if (!stat.isFile() || stat.size > BigInt(Number.MAX_SAFE_INTEGER))
+    throw Error("Invalid history");
+  const { dev, ino, mtimeNs, ctimeNs } = stat;
+  return { dev, ino, mtimeNs, ctimeNs, size: Number(stat.size) };
 }
-function createRequestReader({
+var historyRevision = (path5) => revision(lstatSync3(path5, { bigint: true }));
+var sameFile3 = (a, b) => a.ino === b.ino && a.dev === b.dev;
+var sameVersion2 = (a, b) => sameFile3(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+var grew = (a, b) => sameFile3(a, b) && b.size > a.size;
+
+// src/custom/background-reader.mjs
+function launch() {
+  const thread = new Worker(new URL("./history-worker.mjs", import.meta.url), {
+    execArgv: []
+  });
+  return thread;
+}
+function createBackgroundReader({
   onChange,
-  now = () => performance.now(),
-  yieldWork = (ms) => ms ? sleep(ms) : yieldToEventLoop()
+  startWorker = launch,
+  now = () => performance.now()
 } = {}) {
-  const cache = /* @__PURE__ */ new Map(), jobs = /* @__PURE__ */ new Set(), CHUNK = 256 * 1024, MAX_LINE = 8 * 1024 * 1024;
-  const sameFile2 = (a, b) => a.ino === b.ino && a.dev === b.dev;
-  const sameVersion = (a, b) => sameFile2(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
-  const grew = (before, after) => sameFile2(before, after) && after.size > before.size;
-  const unchangedOrGrew = (before, after) => sameVersion(before, after) || grew(before, after);
-  async function notify() {
-    try {
-      await onChange?.();
-    } catch {
-    }
+  const views = /* @__PURE__ */ new Map();
+  let worker, scope, owner, sequence = 0, retryAt = 0;
+  function dropWorker() {
+    const old = worker;
+    worker = void 0;
+    views.clear();
+    if (old) void old.terminate().catch(() => {
+    });
   }
-  function discard(key) {
-    const checking = cache.get(key)?.recheck;
-    cache.delete(key);
-    if (checking && onChange) queueMicrotask(notify);
+  function failed() {
+    dropWorker();
+    retryAt = now() + 5e3;
   }
-  let nextRead = 0;
-  function waitForRead() {
-    const time3 = now();
-    const start = Math.max(time3, nextRead);
-    nextRead = start + 2;
-    return yieldWork(Math.ceil(start - time3));
-  }
-  function consume(entry, chunk) {
-    let start = 0;
-    do {
-      const end = chunk.indexOf(10, start), part = chunk.subarray(start, end === -1 ? chunk.length : end);
-      if (!entry.skip) {
-        entry.bytes += part.length;
-        if (entry.bytes > MAX_LINE) {
-          entry.parts = [];
-          entry.bytes = 0;
-          entry.skip = true;
-        } else if (part.length) {
-          entry.parts.push(Buffer.from(part));
-        }
-      }
-      if (end === -1) break;
-      if (!entry.skip && entry.bytes) {
-        try {
-          entry.tracker.consume(
-            JSON.parse(
-              Buffer.concat(entry.parts, entry.bytes).toString("utf8")
-            )
-          );
-        } catch {
-        }
-      }
-      entry.parts = [];
-      entry.bytes = 0;
-      entry.skip = false;
-      start = end + 1;
-    } while (start < chunk.length);
-  }
-  async function scan(key, entry, version2) {
-    let file2;
-    const current = () => cache.get(key) === entry;
-    try {
-      await waitForRead();
-      if (!current()) return;
-      file2 = await open2(entry.path, "r");
-      if (!unchangedOrGrew(version2, await file2.stat())) {
-        if (current()) discard(key);
+  function getWorker() {
+    if (worker) return worker;
+    const thread = startWorker();
+    worker = thread;
+    const lost = () => {
+      if (thread === worker) failed();
+    };
+    thread.on("exit", lost);
+    thread.on("error", lost);
+    thread.on("message", ({ id, token, snapshot }) => {
+      const view = views.get(id);
+      if (thread !== worker || !scope || !view || token !== view.token) return;
+      if (view.dirty) {
+        send(id, view);
         return;
       }
-      const chunk = Buffer.alloc(CHUNK);
-      while (entry.offset < version2.size) {
-        if (!current()) return;
-        const { bytesRead } = await file2.read(
-          chunk,
-          0,
-          Math.min(CHUNK, version2.size - entry.offset),
-          entry.offset
-        );
-        if (!bytesRead) throw new Error("History changed during read");
-        if (!current()) return;
-        consume(entry, chunk.subarray(0, bytesRead));
-        entry.offset += bytesRead;
-        if (entry.offset < version2.size) await waitForRead();
-      }
-      entry.mtimeMs = version2.mtimeMs;
-      const latest = await statAsync(entry.path);
-      if (!current()) return;
-      if (entry.recheck && !unchangedOrGrew(entry.recheck.version, latest)) {
-        discard(key);
+      view.pending = false;
+      if (!snapshot || !sameVersion2(view.version, snapshot.version)) {
+        views.delete(id);
         return;
       }
-      if (sameVersion(version2, latest)) {
-        entry.result = entry.tracker.read();
-        entry.version = version2;
-        const changed = !!entry.recheck || entry.result?.kind === "question";
-        entry.recheck = void 0;
-        return changed;
-      } else if (!grew(version2, latest)) {
-        discard(key);
-      } else if (entry.recheck) entry.recheck.version = latest;
-    } catch {
-      if (current()) discard(key);
-    } finally {
-      await file2?.close().catch(() => {
-      });
-    }
-  }
-  function requestFor(task) {
-    if (!task?.rolloutPath) return void 0;
-    const key = task.id ?? task.rolloutPath;
-    try {
-      const version2 = statSync6(task.rolloutPath);
-      let entry = cache.get(key);
-      if (!entry || entry.id !== task.id || entry.path !== task.rolloutPath || !sameFile2(entry, version2) || entry.recheck && !unchangedOrGrew(entry.recheck.version, version2) || version2.size < entry.offset || !entry.job && version2.size === entry.offset && version2.mtimeMs !== entry.mtimeMs) {
-        discard(key);
-        entry = {
-          id: task.id,
-          path: task.rolloutPath,
-          ino: version2.ino,
-          dev: version2.dev,
-          offset: 0,
-          parts: [],
-          bytes: 0,
-          skip: false,
-          tracker: createRequestTracker()
-        };
-      }
-      cache.delete(key);
-      cache.set(key, entry);
-      while (cache.size > 32) cache.delete(cache.keys().next().value);
-      if (entry.version && sameVersion(entry.version, version2))
-        return entry.result;
-      if (entry.recheck) entry.recheck.version = version2;
-      else if (task.id && entry.result?.kind === "question" && grew(entry.version, version2))
-        entry.recheck = { since: now(), version: version2 };
-      entry.result = void 0;
-      entry.version = void 0;
-      if (!entry.job) {
-        const job = scan(key, entry, version2);
-        entry.job = job;
-        jobs.add(job);
-        void job.then((changed) => {
-          entry.job = void 0;
-          jobs.delete(job);
-          if (changed && cache.get(key) === entry && entry.version === version2)
-            void notify();
+      const redraw = view.hint !== void 0 || !!snapshot.result;
+      view.result = snapshot.result;
+      view.hint = void 0;
+      if (redraw)
+        void Promise.resolve().then(onChange).catch(() => {
         });
-      }
-      return void 0;
+    });
+    thread.unref();
+    return thread;
+  }
+  function send(id, view) {
+    view.token = ++sequence;
+    view.pending = true;
+    view.dirty = false;
+    try {
+      getWorker().postMessage({
+        id,
+        rolloutPath: view.path,
+        token: view.token
+      });
     } catch {
-      discard(key);
-      return void 0;
+      failed();
     }
   }
-  requestFor.checkingQuestion = (task) => {
-    const entry = task?.id && cache.get(task.id);
-    if (!entry?.recheck || entry.path !== task.rolloutPath) return false;
-    const age = now() - entry.recheck.since;
+  function lookup2(task) {
+    if (!scope || !task?.id || !task.rolloutPath || now() < retryAt) return;
+    const { id, rolloutPath } = task;
+    let version2;
+    try {
+      version2 = historyRevision(rolloutPath);
+    } catch {
+      views.delete(id);
+      return;
+    }
+    const last = views.get(id);
+    views.delete(id);
+    if (last?.path === rolloutPath && sameVersion2(last.version, version2)) {
+      views.set(id, last);
+      return last.result;
+    }
+    const hint = last?.path === rolloutPath && grew(last.version, version2) ? last.hint ?? (last.result?.kind === "question" ? now() : void 0) : void 0;
+    const view = { path: rolloutPath, version: version2, hint };
+    views.set(id, view);
+    if (views.size > 32) views.delete(views.keys().next().value);
+    if (last?.pending) {
+      view.pending = true;
+      view.token = last.token;
+      view.dirty = true;
+    } else send(id, view);
+  }
+  lookup2.checkingQuestion = (task) => {
+    const view = views.get(task?.id);
+    if (view?.hint === void 0 || view.path !== task.rolloutPath)
+      return false;
+    const age = now() - view.hint;
     if (age < 0 || age >= 3e3) return false;
     try {
-      if (unchangedOrGrew(entry.recheck.version, statSync6(entry.path)))
-        return true;
+      const current = historyRevision(view.path);
+      return sameVersion2(view.version, current) || grew(view.version, current);
     } catch {
+      return false;
     }
-    discard(task.id);
-    return false;
   };
-  requestFor.clear = () => {
-    cache.clear();
-    nextRead = 0;
+  lookup2.setScope = (next2) => {
+    views.clear();
+    scope = next2;
+    if (!next2) {
+      try {
+        worker?.postMessage({ pause: true });
+      } catch {
+        failed();
+      }
+    } else {
+      if (owner !== next2) dropWorker();
+      owner = next2;
+    }
   };
-  requestFor.idle = async () => {
-    while (jobs.size) await Promise.all([...jobs]);
+  lookup2.clear = () => {
+    scope = owner = void 0;
+    dropWorker();
   };
-  return requestFor;
+  return lookup2;
 }
 
 // src/custom/travel-visuals.mjs
@@ -31465,9 +31644,9 @@ import {
   writeFileSync,
   mkdirSync,
   renameSync,
-  statSync as statSync7,
+  statSync as statSync6,
   unlinkSync,
-  lstatSync as lstatSync2,
+  lstatSync as lstatSync4,
   realpathSync as realpathSync2
 } from "node:fs";
 import { dirname as dirname4, basename as basename3, resolve as resolve5 } from "node:path";
@@ -31476,7 +31655,7 @@ function createReadLedger(path5, logger2 = { warn() {
   const seen = /* @__PURE__ */ Object.create(null);
   if (path5) {
     try {
-      const file2 = lstatSync2(path5);
+      const file2 = lstatSync4(path5);
       if (!file2.isFile() || file2.nlink !== 1 || file2.uid !== process.getuid() || file2.mode & 18 || file2.size > 8388608)
         throw Error("Unsafe state file");
       const d = JSON.parse(readFileSync6(path5, "utf8"));
@@ -31494,7 +31673,7 @@ function createReadLedger(path5, logger2 = { warn() {
     if (!path5) return;
     const dir = dirname4(path5);
     mkdirSync(dir, { recursive: true, mode: 448 });
-    const parent = lstatSync2(dir);
+    const parent = lstatSync4(dir);
     if (!parent.isDirectory() || parent.uid !== process.getuid() || parent.mode & 18)
       throw Error("Unsafe state directory");
     if (parent.mode & 63) chmodSync(dir, 448);
@@ -31570,7 +31749,7 @@ function createProjectResolver(path5) {
     if (path5 && Date.now() - last > 4e3) {
       last = Date.now();
       try {
-        const s = statSync7(path5), next2 = s.size + ":" + s.mtimeMs;
+        const s = statSync6(path5), next2 = s.size + ":" + s.mtimeMs;
         if (next2 !== identity) {
           cached2 = JSON.parse(readFileSync6(path5, "utf8"));
           identity = next2;
@@ -31745,6 +31924,7 @@ function installTravelPilot(deps) {
     commands: commands2,
     logger: logger2
   } = deps;
+  let online = deps.initiallyOnline ?? true;
   const settingsTargets = deps.settingsTargets ?? {};
   const call = deps.nativeCall || nativeCall, now = deps.now || Date.now;
   const monotonicNow = deps.monotonicNow || (() => performance.now());
@@ -31753,7 +31933,7 @@ function installTravelPilot(deps) {
     logger2.info(
       `Travel restored ${ledger.restore(store)} read acknowledgements`
     );
-  const requestFor = deps.requestFor || createRequestReader({
+  const requestFor = deps.requestFor || createBackgroundReader({
     onChange: () => {
       void poll({ localOnly: true }).catch(
         () => logger2.warn("Question refresh failed")
@@ -31775,7 +31955,7 @@ function installTravelPilot(deps) {
     const retired = historical?.kind === "question" && resolved.status === "read" && Number.isFinite(resolved.completedAt) && resolved.completedAt > 0 && resolved.completedAt === resolved.lastEventAt;
     return {
       ...resolved,
-      pendingRequest: live || (retired ? void 0 : historical)
+      pendingRequest: live || (retired || task.tailLoading ? void 0 : historical)
     };
   };
   const makeProjectResolver = () => deps.projectName || createProjectResolver(
@@ -31813,7 +31993,8 @@ function installTravelPilot(deps) {
     return m && now() - m.at < 3e4 ? m.active : void 0;
   }
   async function draw(action2, settings2, register = true) {
-    if (!enabled(action2, settings2)) return;
+    if (!online || action2.device?.isConnected === false || !enabled(action2, settings2))
+      return;
     if (register) {
       syncAccount();
       visible.set(action2.id, { action: action2, settings: settings2 });
@@ -31878,7 +32059,9 @@ function installTravelPilot(deps) {
         projectName: resolveProject(snapshot),
         opening: !!snapshot && frame.openingId === snapshot.id
       };
-      if ((task.status === "running" || task.status === "thinking") && snapshot.status !== "read" && requestFor.checkingQuestion?.(snapshot))
+      if (task.status === "unknown" && now() < snapshot?.runningHintUntil)
+        task.status = "running";
+      if ((task.status === "running" || task.status === "thinking" || task.status === "unknown" && snapshot?.tailLoading) && snapshot.status !== "read" && requestFor.checkingQuestion?.(snapshot))
         task.status = "needs-input";
       if (!frame.transitioning && !frame.offline && frame.selection && now() - frame.selection.at <= MAX_FRAME_AGE && frame.selection.threadId === frame.focus?.id && frame.selection.threadId === snapshot?.id)
         task.active = true;
@@ -31890,6 +32073,7 @@ function installTravelPilot(deps) {
     }
   }
   async function drawAll() {
+    if (!online) return;
     await Promise.all(
       [...visible.values()].map(
         ({ action: action2, settings: settings2 }) => draw(action2, settings2, false)
@@ -31897,7 +32081,7 @@ function installTravelPilot(deps) {
     );
   }
   async function animate() {
-    if (animating || !visible.size) return;
+    if (!online || animating || !visible.size) return;
     if (syncAccount()) return poll({ localOnly: true });
     animating = true;
     try {
@@ -31918,11 +32102,18 @@ function installTravelPilot(deps) {
   }
   let dataAvailable = false, appOffline = false, nextNativeReadAt = 0;
   let nativeTarget, globalReadAt = -Infinity, healthReason, healthLoggedAt = -Infinity;
-  let accountGeneration = store.accountGeneration?.();
+  let accountGeneration = online ? store.accountGeneration?.() : void 0;
+  if (online) requestFor.setScope?.(store.historyScope?.());
   function syncAccount() {
+    if (!online) return true;
     const current = store.accountGeneration?.();
     if (current === accountGeneration) return false;
     accountGeneration = current;
+    requestFor.setScope?.(store.historyScope?.());
+    resetView();
+    return true;
+  }
+  function resetView() {
     generation++;
     observationAbort?.abort();
     frame = { sessions: [], observedAt: 0, offline: false };
@@ -31936,10 +32127,20 @@ function installTravelPilot(deps) {
     modes.clear();
     motionCards.clear();
     notices.clear();
-    requestFor.clear?.();
     liveInput.update([], [], false);
     resolveProject = makeProjectResolver();
-    return true;
+  }
+  function setOnline(next2) {
+    if (next2 === online) return;
+    online = next2;
+    if (!online) {
+      accountGeneration = void 0;
+      requestFor.setScope?.(void 0);
+      resetView();
+      return;
+    }
+    syncAccount();
+    void poll().catch(() => logger2.warn("Task refresh unavailable"));
   }
   function controlHealth(native) {
     const reason = native.ok ? "ready" : [
@@ -31972,6 +32173,7 @@ function installTravelPilot(deps) {
     }
   }
   async function poll({ localOnly = false } = {}) {
+    if (!online) return;
     syncAccount();
     if (!visible.size) {
       liveInput.update([]);
@@ -32033,6 +32235,7 @@ function installTravelPilot(deps) {
       const native = await readControl("read", focus?.id || "", {
         signal: controller.signal
       });
+      if (!online || controller.signal.aborted) return;
       if (syncAccount()) return drawAll();
       if (gen2 !== generation || !dataAvailable || frame.focus?.id !== focus?.id)
         return;
@@ -32463,6 +32666,7 @@ function installTravelPilot(deps) {
       motionCards.clear();
     },
     poll,
+    setOnline,
     animate,
     setVoiceObserver(observer, controls) {
       voiceObserver = observer;
@@ -32681,7 +32885,7 @@ function createVoiceController({
   onChange = async () => {
   }
 } = {}) {
-  let state = { ok: false, active: false, reason: "loading", controls: [] }, busy = false, polling, revision = 0;
+  let state = { ok: false, active: false, reason: "loading", controls: [] }, busy = false, polling, revision2 = 0;
   const view = () => now() - (state.observedAt ?? 0) > 6500 ? { ...state, ok: false, controls: [], reason: "unverified" } : state;
   function capture(kind) {
     const s = view(), c = s.controls?.find((c2) => c2.kind === kind);
@@ -32697,7 +32901,7 @@ function createVoiceController({
   }
   async function poll() {
     if (busy || polling) return polling;
-    const gen2 = revision;
+    const gen2 = revision2;
     polling = (async () => {
       let next2;
       try {
@@ -32710,7 +32914,7 @@ function createVoiceController({
           reason: "unverified"
         };
       }
-      if (gen2 === revision) {
+      if (gen2 === revision2) {
         state = next2.ok ? next2 : { ...next2, active: state.active, controls: [] };
         await onChange();
       }
@@ -32725,7 +32929,7 @@ function createVoiceController({
     if (!current || !start || now() - start.observedAt > 6500 || ["targetId", "kind", "token", "on"].some((k) => current[k] !== start[k]))
       return { ok: false, reason: "session-changed" };
     busy = true;
-    revision++;
+    revision2++;
     await onChange();
     let result;
     try {
@@ -32749,7 +32953,7 @@ function createVoiceController({
       result = { ok: false, reason: "unverified" };
     } finally {
       busy = false;
-      revision++;
+      revision2++;
       await onChange();
     }
     return result;
@@ -33981,6 +34185,7 @@ var travelPilot = installTravelPilot({
   ...common,
   agentStatus,
   commandHandler: command,
+  initiallyOnline: false,
   readStatePath: join9(stateDirectory, "read.json"),
   settingsTargets: {}
 });
@@ -34001,13 +34206,29 @@ var plus = installPlusV2({
   lightCount: LIGHTS.length,
   reasoning
 });
+var decks = createDeckLifecycle(
+  dist_default.devices,
+  (online) => {
+    if (!online) codexStore.suspendTails();
+    travelPilot.setOnline(online);
+  },
+  () => dist_default.logger.warn("Deck bindings unavailable")
+);
+codexStore.onTailRefresh = () => {
+  if (decks.online())
+    void travelPilot.poll({ localOnly: true }).catch(() => dist_default.logger.warn("Task refresh unavailable"));
+};
+dist_default.devices.onDeviceDidConnect(decks.reconcile);
+dist_default.devices.onDeviceDidDisconnect(decks.reconcile);
 for (const action2 of [workdesk, agentStatus, command])
-  dist_default.actions.registerAction(action2);
+  dist_default.actions.registerAction(decks.route(action2));
 var refresh = createRefreshCoordinator(
   async () => {
+    if (!decks.online()) return;
     await codexStore.refreshLiveComposer();
+    if (!decks.online()) return;
     await Promise.all([
-      agentStatus.refreshAll(),
+      agentStatus.refreshAll(decks.active),
       travelPilot.poll({ localOnly: true })
     ]);
   },
@@ -34023,6 +34244,7 @@ process.once("exit", () => {
   codexStore.close();
 });
 await dist_default.connect();
+decks.reconcile();
 travelPilot.start();
 refresh.start();
 await refresh.runNow();

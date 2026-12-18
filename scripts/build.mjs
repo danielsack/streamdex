@@ -124,6 +124,16 @@ async function buildJavaScript() {
     sourcemap: false,
     outfile: join(bin, "plugin.js"),
   });
+  // Node resolves the worker relative to the installed plugin entry point.
+  await build({
+    entryPoints: ["src/custom/history-worker.mjs"],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node24",
+    sourcemap: false,
+    outfile: join(bin, "history-worker.mjs"),
+  });
   for (const f of ["icons.json", "font-metrics.json"])
     copyFileSync(join(root, "src/custom", f), join(bin, f));
   const license = readFileSync("LICENSE", "utf8");

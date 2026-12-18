@@ -13,6 +13,9 @@ User-visible changes are recorded here. Versions follow [Semantic Versioning](ht
 
 ### Fixed
 
+- When a deck disconnects, its controls pause even if the editor still shows them. Reconnecting restores the visible keys without repeating a press.
+- A slow chat file can no longer block key presses or freeze animations while Streamdex opens it to refresh a card.
+- Large chat histories are checked in the background. Reconnecting to the same account can reuse completed reads, and live status updates leave time for button presses.
 - An unanswered question keeps its INPUT label during short progress updates. The key refreshes when a reply or dismissal is confirmed.
 - Task lists use the chat date index when available, and history reads share a speed limit across cards. Large histories can take longer to check for unanswered questions after a restart.
 - Stream Deck+ and Mobile share background checks. Voice and sidebar checks slow down when idle. Active sessions, pending approvals, and button presses keep their regular checks.
